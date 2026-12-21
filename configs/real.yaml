@@ -1,0 +1,6 @@
+# Sparkov dataset from Kaggle (simulated transactions, CC0 licence).
+name: real
+raw_files: [data/raw/fraudTrain.csv, data/raw/fraudTest.csv]
+processed_dir: data/processed/real
+split: {train: 0.60, valid: 0.15, test: 0.10}   # the newest 15% is kept for streaming
+alerts_per_day: 20

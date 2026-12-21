@@ -1,0 +1,132 @@
+"""Train two models, keep the better one, and register it in MLflow.
+
+    python -m chaoslab.training.train --config configs/sample.yaml
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import lightgbm as lgb
+import mlflow
+import numpy as np
+import pandas as pd
+from mlflow.exceptions import MlflowException
+from sklearn.compose import make_column_transformer
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, OrdinalEncoder, StandardScaler
+
+from chaoslab.config import load_config
+from chaoslab.features.card import FEATURES
+from chaoslab.training.metrics import evaluate, pick_threshold
+
+NUMERIC = [f for f in FEATURES if f != "category"]
+
+
+def fit_logistic(train: pd.DataFrame, valid: pd.DataFrame) -> Pipeline:
+    """The baseline. If LightGBM cannot beat this, the extra complexity is not worth it."""
+    numeric = make_pipeline(
+        SimpleImputer(strategy="median"),
+        FunctionTransformer(np.log1p, feature_names_out="one-to-one"),  # amounts are very skewed
+        StandardScaler(),
+    )
+    encode = make_column_transformer(
+        (numeric, NUMERIC), (OneHotEncoder(handle_unknown="ignore"), ["category"])
+    )
+    model = Pipeline([("encode", encode), ("model", LogisticRegression(max_iter=1000))])
+    return model.fit(train[FEATURES], train["is_fraud"])
+
+
+def fit_lightgbm(train: pd.DataFrame, valid: pd.DataFrame) -> Pipeline:
+    encode = make_column_transformer(
+        (OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1), ["category"]),
+        ("passthrough", NUMERIC),
+    ).fit(train[FEATURES])
+    # min_child_weight is the key setting for rare fraud. The default (0.001) allows leaves
+    # backed by almost no evidence; their extreme scores made results depend on the seed.
+    model = lgb.LGBMClassifier(
+        min_child_weight=5.0,
+        n_estimators=1000, learning_rate=0.05, num_leaves=31, min_child_samples=50,
+        subsample=0.8, subsample_freq=1, colsample_bytree=0.8, random_state=42, verbose=-1,
+    )
+    model.fit(
+        encode.transform(train[FEATURES]), train["is_fraud"],
+        eval_X=encode.transform(valid[FEATURES]), eval_y=valid["is_fraud"],
+        eval_metric="average_precision",
+        callbacks=[lgb.early_stopping(50, first_metric_only=True, verbose=False)],
+    )
+    return Pipeline([("encode", encode), ("model", model)])
+
+
+MODELS = {"logistic_regression": fit_logistic, "lightgbm": fit_lightgbm}
+
+
+def _score(model: Pipeline, block: pd.DataFrame) -> np.ndarray:
+    return model.predict_proba(block[FEATURES])[:, 1]
+
+
+def train(config_path: str | Path) -> dict:
+    config = load_config(config_path)
+    folder = Path(config["processed_dir"])
+    blocks = {b: pd.read_parquet(folder / f"{b}.parquet") for b in ("train", "valid", "test")}
+    valid, test = blocks["valid"], blocks["test"]
+
+    # Each config gets its own experiment and registry name, so a model trained on
+    # fake data can never be mistaken for a real one.
+    name = f"fraud-{config['name']}"
+    mlflow.set_tracking_uri(config["tracking_uri"])
+    if mlflow.get_experiment_by_name(name) is None:
+        mlflow.create_experiment(name, Path(config["artifact_dir"]).resolve().as_uri())
+    mlflow.set_experiment(name)
+
+    fitted = {}
+    for model_name, fit in MODELS.items():
+        with mlflow.start_run(run_name=model_name) as run:
+            model = fit(blocks["train"], valid)
+            valid_scores = _score(model, valid)
+            threshold = pick_threshold(valid_scores, valid["ts"], config["alerts_per_day"])
+            result = evaluate(valid["is_fraud"], valid_scores, valid["ts"], threshold)
+            mlflow.log_params({"model": model_name, "alerts_per_day": config["alerts_per_day"]})
+            mlflow.log_metrics({f"valid_{k}": v for k, v in result.items()})
+            fitted[model_name] = (model, threshold, result["pr_auc"], run.info.run_id)
+
+    # Choose on validation only. The test block is opened once, for the winner.
+    winner = max(fitted, key=lambda m: fitted[m][2])
+    model, threshold, _, run_id = fitted[winner]
+    test_result = evaluate(test["is_fraud"], _score(model, test), test["ts"], threshold)
+    with mlflow.start_run(run_id=run_id):
+        mlflow.log_metrics({f"test_{k}": v for k, v in test_result.items()})
+        info = mlflow.sklearn.log_model(
+            model, name="model", registered_model_name=name,
+            serialization_format="cloudpickle",
+            metadata={"features": FEATURES, "threshold": threshold},
+        )
+
+    return {
+        "valid_pr_auc": {m: f[2] for m, f in fitted.items()},
+        "winner": winner,
+        "threshold": threshold,
+        "test": test_result,
+        "registered": f"{name} v{info.registered_model_version}",
+        "alias": _set_alias(name, info.registered_model_version),
+    }
+
+
+def _set_alias(name: str, version: str) -> str:
+    """The first model becomes champion. Later ones wait as candidate until a gate promotes them."""
+    client = mlflow.MlflowClient()
+    try:
+        client.get_model_version_by_alias(name, "champion")
+        alias = "candidate"
+    except MlflowException:
+        alias = "champion"
+    client.set_registered_model_alias(name, alias, version)
+    return alias
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", required=True)
+    print(json.dumps(train(parser.parse_args().config), indent=2))

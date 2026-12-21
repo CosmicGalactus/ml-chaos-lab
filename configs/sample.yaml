@@ -1,0 +1,6 @@
+# Small fake dataset. Proves the pipeline runs; the scores mean nothing.
+name: sample
+raw_files: [data/raw/sample.csv]
+processed_dir: data/processed/sample
+split: {train: 0.60, valid: 0.15, test: 0.10}   # the newest 15% is kept for streaming
+alerts_per_day: 5
