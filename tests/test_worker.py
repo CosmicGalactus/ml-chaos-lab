@@ -7,7 +7,8 @@ import pandas as pd
 import pytest
 
 from chaoslab.features.card import FEATURES
-from chaoslab.serving.worker import Event
+from chaoslab.serving.card_store import StalePositionError
+from chaoslab.serving.worker import Event, Worker
 
 
 def event(offset, partition=0, **changes):
@@ -88,9 +89,9 @@ def test_crash_around_either_save_counts_every_purchase_once(worker, query, monk
 
 def test_purchase_sent_twice_is_counted_once(worker, query):
     worker.process([event(0), event(1, txn_id="n0")])  # both copies in one batch
-    counts = worker.process([event(5, txn_id="n0"), event(6, ts="2030-01-01T12:10:00")])
+    counts = worker.process([event(2, txn_id="n0"), event(3, ts="2030-01-01T12:10:00")])
     assert counts == {"scored": 1, "duplicate": 1}
-    assert counts_last_hour(query) == {"n0": 0, "n6": 1}
+    assert counts_last_hour(query) == {"n0": 0, "n3": 1}
 
 
 def test_purchase_older_than_the_cards_last_one_is_set_aside(worker, query):
@@ -100,5 +101,38 @@ def test_purchase_older_than_the_cards_last_one_is_set_aside(worker, query):
 
 
 def test_position_moves_past_every_event_even_when_all_are_bad(worker):
-    worker.process([event(4, partition=0), Event(2, 8, b"bad"), Event(2, 9, b"bad")])
-    assert [worker.cards.position(p) for p in (0, 1, 2)] == [4, None, 9]
+    worker.process([event(0, partition=0), Event(2, 0, b"bad"), Event(2, 1, b"bad")])
+    assert [worker.cards.position(p) for p in (0, 1, 2)] == [0, None, 1]
+
+
+@pytest.mark.parametrize("amount", [1e308, 5e-324])
+def test_absurd_amounts_are_set_aside_instead_of_stopping_the_worker(worker, amount):
+    """Adding up huge amounts, or dividing by a tiny one, gives infinity. That cannot be stored,
+    so the worker would fail again after every restart."""
+    counts = worker.process([event(i, amount=amount) for i in range(3)] + [event(3)])
+    assert counts == {"scored": 1, "rejected": 3}
+
+
+def test_a_batch_that_does_not_follow_the_saved_history_is_refused(worker, query):
+    """For example when Redis came back with older data. Carrying on would skip purchases."""
+    worker.process([event(0)])
+    with pytest.raises(StalePositionError):
+        worker.process([event(2, ts="2030-01-01T12:20:00")])
+    assert counts_last_hour(query) == {"n0": 0}
+
+
+def test_a_paused_worker_cannot_overwrite_what_its_replacement_did(worker, query, monkeypatch):
+    replacement = Worker(worker.scorer, worker.cards, worker.database)
+    batch, save = [event(0)], worker.database.save
+
+    def paused(*args):
+        monkeypatch.setattr(worker.database, "save", save)
+        replacement.process(batch)
+        replacement.process([event(1, ts="2030-01-01T12:10:00")])
+        save(*args)
+
+    monkeypatch.setattr(worker.database, "save", paused)
+    with pytest.raises(StalePositionError):
+        worker.process(batch)
+    replacement.process([event(2, ts="2030-01-01T12:20:00")])
+    assert counts_last_hour(query) == {"n0": 0, "n1": 1, "n2": 2}

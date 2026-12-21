@@ -47,15 +47,16 @@ class Worker:
           same features, and the rows already stored stay as they are
         - after the second, the saved position is past this batch, so it is never read again
         """
-        valid, rejections = [], []
+        batch_starts, valid, rejections = {}, [], []
         for event in events:
+            batch_starts.setdefault(event.partition, event.offset)
             try:
                 valid.append((event, Transaction.model_validate_json(event.value or b"").to_txn()))
             except ValidationError as error:
                 rejections.append(_reject(event, "invalid", _explain(error)))
 
         first_seen = self.database.find([txn["txn_id"] for _, txn in valid])
-        history = self.cards.load(txn["card"] for _, txn in valid)
+        history = self.cards.load((txn["card"] for _, txn in valid), batch_starts)
         accepted, features = [], []
         for event, txn in valid:
             here = (event.partition, event.offset)
@@ -79,7 +80,8 @@ class Worker:
             for (event, txn), seen, result in zip(accepted, features, self._score(features))
         ]
         self.database.save(predictions, rejections)
-        self.cards.save(history, {event.partition: event.offset for event in events})
+        positions = {event.partition: event.offset for event in events}
+        self.cards.save(history, positions, batch_starts)
 
         counts = Counter(scored=len(predictions), rejected=len(rejections))
         counts["duplicate"] = len(events) - counts.total()

@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from chaoslab.serving.card_store import HistoryNotReadyError
+from chaoslab.serving.card_store import DifferentDataError, HistoryNotReadyError
 
 
 def purchase(ts, card="A"):
@@ -40,6 +40,14 @@ def test_seeding_again_never_overwrites_newer_history(cards, run, known_card):
     cards.save(history, {0: 7})
     assert cards.seed(run["root"] / "processed" / "cards.json") is False
     assert purchases_in_last_day(cards, "2030-01-01 11:00", known_card) == 1
+
+
+def test_history_from_other_data_is_refused(cards, tmp_path):
+    """Otherwise every card of the new data would quietly look brand new."""
+    other = tmp_path / "cards.json"
+    other.write_text("{}")
+    with pytest.raises(DifferentDataError):
+        cards.seed(other)
 
 
 def test_reading_before_seeding_is_an_error_not_an_empty_history(empty_cards):

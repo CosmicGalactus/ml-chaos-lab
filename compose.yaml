@@ -16,6 +16,11 @@ x-app: &app
     - ./models/serving:/model:ro
     - ./data/processed/${DATASET:-real}:/data:ro
   mem_limit: 512m
+  # Our code needs no special rights, so a hole in it should give an attacker as little as possible.
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: [/tmp]
 
 services:
   redpanda:   # speaks the Kafka protocol
@@ -44,7 +49,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:8.8-alpine
+    image: redis:8.12.2-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]   # card history survives a restart
     ports: ["127.0.0.1:6379:6379"]

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import redis
-from confluent_kafka import KafkaException
+from confluent_kafka import KafkaException, Producer
 
 from chaoslab.features.card import FEATURES
 from chaoslab.replay.transactions import replay
@@ -52,6 +52,24 @@ def test_restarting_the_replay_and_the_worker_loses_and_repeats_nothing(
         offline.loc[[r[0] for r in stored], numeric].astype(float),
         rtol=1e-12,
     )
+
+
+def test_events_from_other_senders_do_not_confuse_a_restarted_replay(
+    worker, topic, stream, query, offline, tmp_path
+):
+    pd.read_parquet(stream).head(300).to_parquet(tmp_path / "part.parquet")
+    replay(tmp_path / "part.parquet", SERVERS, topic, FAST)
+    other = Producer({"bootstrap.servers": SERVERS})
+    for partition in range(3):
+        other.produce(topic, b'{"ts": "2099-01-01T00:00:00", "txn_id": "z"}', partition=partition)
+        if partition:
+            other.produce(topic, b"broken", partition=partition)
+    other.flush(10)
+
+    sent = replay(stream, SERVERS, topic, FAST)
+    assert len(offline) - 300 <= sent < len(offline)
+    work(worker, topic, 300 + 5 + sent)
+    assert query("SELECT count(*) FROM predictions") == [(len(offline),)]
 
 
 def test_nothing_is_sent_again_once_the_stream_is_complete(worker, topic, stream, offline):

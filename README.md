@@ -67,7 +67,8 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
    You can also ask for a single score at <http://localhost:8000/docs>.
 
 8. Stop it with `docker compose down`. The next start continues where it stopped. To erase the
-   stream and all predictions and begin again, use `docker compose down -v`.
+   stream and all predictions and begin again, use `docker compose down -v`. You need this after
+   changing the data, and the worker refuses to start until you do.
 
 ## How it works
 
@@ -165,10 +166,12 @@ Test data was opened a second time to report this score, but the setting was cho
   continues from that position. If it repeats a batch, the histories are still unchanged, so it
   computes the same answer and the rows already stored stay as they are.
 - **Only the worker changes card history.** All purchases on one card go to one Kafka partition,
-  and one worker reads it, so they are handled in order without locks. The API only reads,
-  which makes retries safe.
+  and one worker reads it, so they are handled in order without locks. Every save also checks
+  that nobody else has moved the position, so a worker that was paused and replaced cannot
+  overwrite newer history. The API only reads, which makes retries safe.
 - **A bad event never stops the stream.** Broken or out-of-order events go to `rejected_events`
-  with the reason and the original bytes.
+  with the reason and the original bytes. One known gap: a purchase dated far in the future is
+  still accepted, and later ones on that card are then set aside as out of order.
 - **Any other failure stops the worker on purpose.** Docker restarts it, and it recovers the same
   way every time. There is no separate, rarely tested code path for errors.
 - **Kafka writes to disk before it confirms.** By default Redpanda confirms first. Killing it three
@@ -187,11 +190,11 @@ times a second. This is one run on a laptop.
 
 | Killed | Longest pause in predictions |
 |---|---|
-| Worker (twice) | 2.5 s and 2.3 s |
-| Redis | 3.0 s |
-| PostgreSQL | 1.4 s |
-| Redpanda | 1.3 s |
-| Replay | 3.1 s |
+| Worker (twice) | 2.2 s and 2.0 s |
+| Redis | 2.3 s |
+| PostgreSQL | 1.6 s |
+| Redpanda | 1.8 s |
+| Replay | 3.0 s |
 
 Afterwards, everything stored was compared with the offline pipeline:
 
@@ -208,7 +211,23 @@ An earlier run found two real problems, both fixed since:
   gone. Workers now keep a fixed name, so a restarted one gets its work back at once.
 - **Redpanda lost messages it had confirmed.** It now writes to disk first.
 
-One worker scores about 7,000 purchases a second on this laptop. More can share the cards, up to three:
-`docker compose up -d --scale worker=3`. In a test with three, one was killed and another removed
-for good. The others took over its cards after 12 seconds, and the results were again identical,
-even though Redis and PostgreSQL had been emptied first and were rebuilt from Kafka.
+One worker scores 7,000 to 8,000 purchases a second on this laptop. More can share the cards, up to
+three: `docker compose up -d --scale worker=3`. In a test with three, one was killed and another
+removed for good. The others took over its cards after 12 seconds, and the results were again
+identical, even though Redis and PostgreSQL had been emptied first and were rebuilt from Kafka.
+
+The worker also got 50,000 extreme, repeated and damaged purchases. None stopped it, and every one
+was scored, set aside or ignored as a repeat.
+
+## Security
+
+This is a demo for one laptop, not a production system.
+
+- **Only this computer can connect.** Every port is bound to 127.0.0.1. That is why the API has no
+  login and Kafka and Redis have no password. Add both, and encryption, before exposing any of it.
+- **The app containers have few rights.** They run as a normal user with a read-only file system.
+- **Only load models you trained yourself.** The model file is read with joblib, which can run
+  code hidden inside a file.
+- **Card numbers are stored as they are.** That is fine only because they are simulated. Real ones
+  would have to be replaced with tokens.
+- **GitHub Actions** are pinned to exact commits and can only read the repository.

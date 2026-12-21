@@ -13,10 +13,13 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
+from confluent_kafka import Consumer, KafkaException, Message, Producer, TopicPartition
 
 from chaoslab import settings
 from chaoslab.stream import PARTITIONS, TOPIC, create_topic
+
+OWN = ("sender", b"replay")  # a header on every message, to tell ours from anyone else's
+LOOK_BACK = 1_000
 
 log = logging.getLogger("replay")
 
@@ -61,25 +64,38 @@ def last_delivered(servers: str, topic: str) -> tuple[str, str] | None:
     complete up to its own last message. The whole topic is then complete up to the earliest
     of those. Continuing from there may resend a few purchases, which the worker ignores,
     but it can never skip one.
+
+    Only the replay's own messages count, since anyone else's could be broken or misdated. If a
+    partition has none among its newest ones, everything is sent again, which is slow but safe.
     """
     consumer = Consumer({"bootstrap.servers": servers, "group.id": "replay-resume"})
     try:
         ends = []
         for partition in range(PARTITIONS):
-            _, end = consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
-            if end == 0:
+            newest = _newest_own_message(consumer, topic, partition)
+            if newest is None:
                 return None
-            consumer.assign([TopicPartition(topic, partition, end - 1)])
-            message = consumer.poll(10)
-            if message is None:
-                raise TimeoutError(f"Could not read the end of partition {partition}")
-            if message.error():
-                raise KafkaException(message.error())
-            event = json.loads(message.value())
+            event = json.loads(newest.value())
             ends.append((event["ts"], event["txn_id"]))
         return min(ends)
     finally:
         consumer.close()
+
+
+def _newest_own_message(consumer: Consumer, topic: str, partition: int) -> Message | None:
+    _, end = consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
+    position, newest = max(0, end - LOOK_BACK), None
+    consumer.assign([TopicPartition(topic, partition, position)])
+    while position < end:
+        message = consumer.poll(10)
+        if message is None:
+            raise TimeoutError(f"Could not read the end of partition {partition}")
+        if message.error():
+            raise KafkaException(message.error())
+        if OWN in (message.headers() or []):
+            newest = message
+        position = message.offset() + 1
+    return newest
 
 
 def replay(path: str | Path, servers: str, topic: str = TOPIC, speed: float = 1440) -> int:
@@ -108,7 +124,9 @@ def replay(path: str | Path, servers: str, topic: str = TOPIC, speed: float = 14
             log.info("simulated day %s, %d sent so far", day, sent)
         while True:
             try:
-                producer.produce(topic, encode(row), row["card"], on_delivery=delivered)
+                producer.produce(
+                    topic, encode(row), row["card"], on_delivery=delivered, headers=[OWN]
+                )
                 break
             except BufferError:  # the local queue is full, so let it drain a little
                 producer.poll(0.5)
