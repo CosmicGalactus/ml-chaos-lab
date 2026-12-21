@@ -1,6 +1,118 @@
+# The whole platform on one laptop. Every port is bound to 127.0.0.1, so nothing outside this
+# computer can connect. That is the only reason a simple password is acceptable here.
+
+x-app: &app
+  image: ml-chaos-lab
+  pull_policy: never   # built from this folder by the api service, never downloaded
+  init: true
+  environment:
+    KAFKA_SERVERS: redpanda:9092
+    REDIS_URL: redis://redis:6379/0
+    DATABASE_URL: postgresql://chaoslab:chaoslab@postgres:5432/chaoslab
+    MODEL_DIR: /model
+    DATA_DIR: /data
+    REPLAY_SPEED: ${REPLAY_SPEED:-1440}
+  volumes:
+    - ./models/serving:/model:ro
+    - ./data/processed/${DATASET:-real}:/data:ro
+  mem_limit: 512m
+  # Our code needs no special rights, so a hole in it should give an attacker as little as possible.
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: [/tmp]
+
 services:
+  redpanda:   # speaks the Kafka protocol
+    image: redpandadata/redpanda:v26.2.8
+    restart: unless-stopped
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --check=false
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://127.0.0.1:19092
+    ports: ["127.0.0.1:19092:19092"]
+    volumes: ["redpanda:/var/lib/redpanda/data"]
+    configs:
+      - source: redpanda
+        target: /etc/redpanda/.bootstrap.yaml
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -Eq 'Healthy:.+true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:8.12.2-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]   # card history survives a restart
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["redis:/data"]
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgres:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: chaoslab
+      POSTGRES_PASSWORD: chaoslab
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["postgres:/var/lib/postgresql"]
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chaoslab -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   api:
+    <<: *app
     build: .
-    ports: ["127.0.0.1:8000:8000"]   # reachable from this computer only
-    volumes: ["./models/serving:/model:ro"]
-    mem_limit: 1g
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      start_period: 60s
+
+  worker:   # scores every transaction in the stream
+    <<: *app
+    command: ["python", "-m", "chaoslab.serving.worker"]
+    restart: unless-stopped   # it stops on any failure and continues from its saved position
+    depends_on:
+      redpanda: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+
+  replay:   # plays the held-back transactions, then finishes
+    <<: *app
+    command: ["python", "-m", "chaoslab.replay.transactions"]
+    restart: on-failure
+    depends_on:
+      redpanda: {condition: service_healthy}
+
+configs:
+  redpanda:
+    # Write to disk before confirming a message. By default Redpanda confirms first, and a crash
+    # can then lose messages the sender believes are safe.
+    content: |
+      write_caching_default: "false"
+
+volumes:
+  redpanda:
+  redis:
+  postgres:

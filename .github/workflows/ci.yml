@@ -7,15 +7,33 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Pinned to exact commits, because a tag can be moved to different code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with: {python-version: "3.13", cache: pip}
       - run: pip install -e ".[dev]"
       - run: ruff check src tests
+      # The tests use real services. In CI they fail, not skip, if a service is missing.
+      - run: docker compose up -d --wait redis postgres redpanda
       - run: pytest
       - run: python -m chaoslab.data.sample
       - run: python -m chaoslab.data.prepare --config configs/sample.yaml
       - run: python -m chaoslab.training.train --config configs/sample.yaml
       - run: python -m chaoslab.serving.export --config configs/sample.yaml
+      # The whole platform, replaying one simulated day per second.
       - run: docker compose up --build -d --wait
+        env: {DATASET: sample, REPLAY_SPEED: 86400}
       - run: curl -fsS http://localhost:8000/health
+      - name: Every transaction in the stream gets a prediction
+        run: |
+          expected=$(python -c "import pyarrow.parquet as pq; print(pq.read_metadata('data/processed/sample/stream.parquet').num_rows)")
+          for _ in $(seq 60); do
+            stored=$(docker compose exec -T postgres psql -U chaoslab -tAc 'SELECT count(*) FROM predictions')
+            echo "$stored of $expected"
+            [ "$stored" = "$expected" ] && exit 0
+            sleep 2
+          done
+          exit 1
+      - run: docker compose logs --tail 60
+        if: failure()

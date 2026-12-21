@@ -3,8 +3,8 @@
 A fraud detection platform that gets broken on purpose, to measure how well it detects,
 diagnoses and repairs its own failures.
 
-**Status: week 2 of 10.** Data checks, features, a model registry and a fraud API in Docker.
-There is no streaming, fault injection or AI investigator yet.
+**Status: week 3 of 10.** A live stream of transactions is scored continuously through Kafka,
+Redis and PostgreSQL. There is no monitoring, fault injection or AI investigator yet.
 
 The data is **simulated**: the Sparkov credit card dataset, not real bank transactions.
 
@@ -18,8 +18,12 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
    python3.13 -m venv .venv
    source .venv/bin/activate
    pip install -e ".[dev]"
+   docker compose up -d --wait redis postgres redpanda
    pytest
    ```
+
+   Without Docker, leave out the `docker compose` line. The tests that need those services are then
+   skipped.
 
 2. Try it on a small fake dataset (these scores mean nothing):
 
@@ -42,16 +46,39 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
 
 5. Compare runs in a browser: `mlflow ui --backend-store-uri sqlite:///mlflow.db`
 
-6. Start the API (needs Docker). Export the champion once, then use one command:
+6. Start the whole platform (give Docker about 3 GB of memory):
 
    ```bash
    python -m chaoslab.serving.export --config configs/real.yaml
    docker compose up --build -d --wait
    ```
 
-   Try it at <http://localhost:8000/docs>. Stop it with `docker compose down`.
+   The newest 15% of the data now arrives as if it were happening live, one simulated day per
+   minute. All 90 days take an hour and a half. For a day every six seconds, put
+   `REPLAY_SPEED=14400` in front of the second command.
+
+7. Watch the predictions arrive:
+
+   ```bash
+   docker compose logs -f worker replay
+   docker compose exec postgres psql -U chaoslab -c "SELECT event_time, card, score, alert FROM predictions ORDER BY event_time DESC LIMIT 5"
+   ```
+
+   You can also ask for a single score at <http://localhost:8000/docs>.
+
+8. Stop it with `docker compose down`. The next start continues where it stopped. To erase the
+   stream and all predictions and begin again, use `docker compose down -v`. You need this after
+   changing the data, and the worker refuses to start until you do.
 
 ## How it works
+
+```
+held-back data -> replay -> Kafka -> worker -> PostgreSQL (predictions, rejected events)
+                                       |
+                                     Redis (card history) -> API (only reads)
+```
+
+Kafka here means Redpanda, a lighter server that speaks the same protocol.
 
 | Step | File | What it does |
 |---|---|---|
@@ -60,8 +87,11 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
 | Split | `data/split.py` | Oldest 60% train, 15% validation, 10% test, newest 15% kept for streaming |
 | Features | `features/card.py` | 12 features, using only each card's past |
 | Train | `training/train.py` | Logistic regression against LightGBM; registers the winner |
-| Export | `serving/export.py` | Copies the champion and card history out of MLflow for the API |
-| Serve | `serving/scorer.py`, `serving/app.py` | Checks, scores and remembers each live transaction |
+| Export | `serving/export.py` | Copies the champion model out of MLflow for the worker and the API |
+| Replay | `replay/transactions.py` | Sends the held-back purchases to Kafka in simulated time, without labels |
+| Stream | `serving/worker.py` | Scores every purchase in Kafka and updates the card's history |
+| Store | `serving/card_store.py`, `serving/database.py` | Card history in Redis, predictions in PostgreSQL |
+| Serve | `serving/app.py` | Scores one purchase on request, without changing anything |
 | Score | `training/metrics.py` | PR-AUC, and recall within a daily alert budget |
 
 ## Design decisions
@@ -125,11 +155,79 @@ The retrained model, `fraud-real` v2, was registered as `candidate` and then pro
 by hand. It scores 0.980 on validation and 0.975 on test.
 Test data was opened a second time to report this score, but the setting was chosen on validation.
 
-## API decisions
+## Streaming decisions
 
-- **Same feature code as training.** A test sends live transactions and checks that the scores
-  equal the offline ones, which guards against training/serving mismatch.
-- **Card history is loaded at startup.** Otherwise every card would look brand new after a restart.
-  Purchases scored since startup are still lost on a restart; Redis fixes that in week 3.
-- **Retries are safe.** Sending the same `txn_id` again returns the first answer and counts once.
-- **Late transactions are refused (409)**, since they would corrupt the card's time windows.
+- **Same feature code everywhere.** Training, the worker and the API share one implementation,
+  and tests check that live features equal the offline ones. This guards against
+  training/serving mismatch.
+- **A crash neither loses nor repeats a prediction.** Kafka can deliver a message twice, and one
+  transaction cannot cover both PostgreSQL and Redis. So the worker saves predictions first, then
+  the card histories *and* its position in Kafka in a single atomic Redis write. After a crash it
+  continues from that position. If it repeats a batch, the histories are still unchanged, so it
+  computes the same answer and the rows already stored stay as they are.
+- **Only the worker changes card history.** All purchases on one card go to one Kafka partition,
+  and one worker reads it, so they are handled in order without locks. Every save also checks
+  that nobody else has moved the position, so a worker that was paused and replaced cannot
+  overwrite newer history. The API only reads, which makes retries safe.
+- **A bad event never stops the stream.** Broken or out-of-order events go to `rejected_events`
+  with the reason and the original bytes. One known gap: a purchase dated far in the future is
+  still accepted, and later ones on that card are then set aside as out of order.
+- **Any other failure stops the worker on purpose.** Docker restarts it, and it recovers the same
+  way every time. There is no separate, rarely tested code path for errors.
+- **Kafka writes to disk before it confirms.** By default Redpanda confirms first. Killing it three
+  times lost 19 to 48 confirmed messages each time; with this setting it lost none.
+
+## Week 3 results
+
+At normal speed predictions arrive continuously. Half are stored within 0.13 seconds of the
+purchase entering Kafka, and 99% within 0.24 seconds, once the worker has started.
+
+### Crash test
+
+The 277,859 held-back purchases were replayed in under two minutes, and every part was killed
+with `kill -9` while it was busy. Pauses were measured by counting stored predictions several
+times a second. This is one run on a laptop.
+
+| Killed | Longest pause in predictions |
+|---|---|
+| Worker (twice) | 2.2 s and 2.0 s |
+| Redis | 2.3 s |
+| PostgreSQL | 1.6 s |
+| Redpanda | 1.8 s |
+| Replay | 3.0 s |
+
+Afterwards, everything stored was compared with the offline pipeline:
+
+| Check | Result |
+|---|---|
+| Predictions missing or stored twice | 0 of 277,859 |
+| Feature values that differ by more than rounding | 0 of 3,056,449 |
+| Largest score difference | 7e-18, which is rounding |
+| Final card histories that differ | 0 of 999 |
+
+An earlier run found two real problems, both fixed since:
+
+- **A restarted worker sat idle.** Kafka waits 45 seconds before it believes a silent worker is
+  gone. Workers now keep a fixed name, so a restarted one gets its work back at once.
+- **Redpanda lost messages it had confirmed.** It now writes to disk first.
+
+One worker scores 7,000 to 8,000 purchases a second on this laptop. More can share the cards, up to
+three: `docker compose up -d --scale worker=3`. In a test with three, one was killed and another
+removed for good. The others took over its cards after 12 seconds, and the results were again
+identical, even though Redis and PostgreSQL had been emptied first and were rebuilt from Kafka.
+
+The worker also got 50,000 extreme, repeated and damaged purchases. None stopped it, and every one
+was scored, set aside or ignored as a repeat.
+
+## Security
+
+This is a demo for one laptop, not a production system.
+
+- **Only this computer can connect.** Every port is bound to 127.0.0.1. That is why the API has no
+  login and Kafka and Redis have no password. Add both, and encryption, before exposing any of it.
+- **The app containers have few rights.** They run as a normal user with a read-only file system.
+- **Only load models you trained yourself.** The model file is read with joblib, which can run
+  code hidden inside a file.
+- **Card numbers are stored as they are.** That is fine only because they are simulated. Real ones
+  would have to be replaced with tokens.
+- **GitHub Actions** are pinned to exact commits and can only read the repository.

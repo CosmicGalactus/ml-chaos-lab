@@ -1,35 +1,20 @@
-"""The fraud API.
+"""The fraud API: scores one transaction on request.
+
+It reads card history but never changes it. The same purchase also travels through the stream,
+where the worker records it, so recording it here as well would count it twice.
 
     uvicorn --factory chaoslab.serving.app:create_app
 """
 
-import os
-from datetime import date
-from typing import Annotated
-
-import pandas as pd
+import redis
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, NaiveDatetime
+from pydantic import BaseModel
 
+from chaoslab import settings
 from chaoslab.features.card import OutOfOrderError
+from chaoslab.serving.card_store import CardStore, HistoryNotReadyError
+from chaoslab.serving.schema import Transaction
 from chaoslab.serving.scorer import Scorer
-
-Text = Annotated[str, Field(min_length=1, max_length=64)]
-Latitude = Annotated[float, Field(ge=-90, le=90)]
-Longitude = Annotated[float, Field(ge=-180, le=180)]
-
-
-class Transaction(BaseModel):
-    txn_id: Text
-    ts: NaiveDatetime  # local time without a zone, like the training data
-    card: Text
-    amount: Annotated[float, Field(gt=0, allow_inf_nan=False)]
-    category: Text
-    home_lat: Latitude
-    home_long: Longitude
-    merch_lat: Latitude
-    merch_long: Longitude
-    dob: date
 
 
 class Prediction(BaseModel):
@@ -39,8 +24,9 @@ class Prediction(BaseModel):
     model_version: str
 
 
-def create_app(scorer: Scorer | None = None) -> FastAPI:
-    scorer = scorer or Scorer.load(os.environ.get("MODEL_DIR", "models/serving"))
+def create_app(scorer: Scorer | None = None, cards: CardStore | None = None) -> FastAPI:
+    scorer = scorer or Scorer.load(settings.MODEL_DIR)
+    cards = cards or CardStore(settings.REDIS_URL)
     app = FastAPI(title="ML Chaos Lab fraud API")
 
     @app.get("/health")
@@ -49,11 +35,14 @@ def create_app(scorer: Scorer | None = None) -> FastAPI:
 
     @app.post("/predict")
     def predict(transaction: Transaction) -> Prediction:
-        txn = transaction.model_dump()
-        txn["ts"], txn["dob"] = pd.Timestamp(txn["ts"]), pd.Timestamp(txn["dob"])
+        txn = transaction.to_txn()
         try:
-            return Prediction(**scorer.score(txn))
+            features = cards.load([txn["card"]]).features(txn)
         except OutOfOrderError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        except (HistoryNotReadyError, redis.RedisError) as error:
+            # A score without history would look normal and be wrong, so refuse instead.
+            raise HTTPException(status_code=503, detail="Card history is unavailable") from error
+        return Prediction(txn_id=txn["txn_id"], **scorer.score([features])[0])
 
     return app

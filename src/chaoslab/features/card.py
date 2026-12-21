@@ -1,4 +1,4 @@
-"""Fraud features. Training and (from week 2) serving both use this file.
+"""Fraud features. Training, the API and the stream worker all use this file.
 
 The one rule that matters: compute a transaction's features BEFORE adding it to the
 card's history. Done the other way round, the current purchase would count as past
@@ -34,7 +34,7 @@ class _Card:
 
 
 class CardHistory:
-    """What we remember about each card. Redis takes over this job in week 3."""
+    """What we remember about each card. The live platform keeps it in Redis as JSON."""
 
     def __init__(self) -> None:
         self._cards: dict[str, _Card] = defaultdict(_Card)
@@ -51,10 +51,30 @@ class CardHistory:
         self._remember(txn["card"], txn["ts"].timestamp(), txn["amount"])
 
     def warm_up(self, past: pd.DataFrame) -> None:
-        """Load past purchases, so a restarted service does not treat every card as new."""
+        """Load past purchases, so the live platform does not start with every card new."""
         times = _seconds(past["ts"]).tolist()
         for card_id, t, amount in zip(past["card"].tolist(), times, past["amount"].tolist()):
             self._remember(card_id, t, amount)
+
+    def to_dict(self) -> dict[str, dict]:
+        """Every card's memory as plain data, ready for JSON."""
+        return {
+            card_id: {
+                "recent": list(card.recent),
+                "count": card.count,
+                "total": card.total,
+                "last_time": card.last_time,
+            }
+            for card_id, card in self._cards.items()
+            if card.count
+        }
+
+    @classmethod
+    def from_dict(cls, saved: dict[str, dict]) -> "CardHistory":
+        history = cls()
+        for card_id, state in saved.items():
+            history._cards[card_id] = _Card(**{**state, "recent": deque(state["recent"])})
+        return history
 
     @staticmethod
     def _drop_old(card: _Card, now: float) -> None:

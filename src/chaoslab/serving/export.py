@@ -1,13 +1,12 @@
-"""Copy the champion out of MLflow into a small folder that the API can run from.
+"""Copy the champion out of MLflow into a small folder that the platform can run from.
 
-The container then needs neither MLflow nor its database.
+The containers then need neither MLflow nor its database.
 
     python -m chaoslab.serving.export --config configs/real.yaml
 """
 
 import argparse
 import json
-import shutil
 from pathlib import Path
 
 import joblib
@@ -27,7 +26,6 @@ def export(config_path: str | Path, out: str | Path = "models/serving") -> dict:
 
     out.mkdir(parents=True, exist_ok=True)
     joblib.dump(mlflow.sklearn.load_model(uri), out / "model.joblib")
-    shutil.copy(Path(config["processed_dir"]) / "history.parquet", out / "history.parquet")
     (out / "info.json").write_text(json.dumps(info, indent=2))
     return info
 

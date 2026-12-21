@@ -5,7 +5,7 @@ import json
 import mlflow
 import pandas as pd
 
-from chaoslab.features.card import FEATURES
+from chaoslab.features.card import FEATURES, CardHistory
 from chaoslab.training.train import fit_lightgbm
 
 
@@ -55,3 +55,15 @@ def test_no_lightgbm_leaf_rests_on_almost_no_evidence(run):
     leaves = split_trees[split_trees["left_child"].isna()]
     assert len(leaves) > 0
     assert leaves["weight"].min() >= 4.99  # LightGBM's evidence measure, minus rounding
+
+
+def test_cards_file_is_what_was_known_when_the_stream_begins(run, offline):
+    processed = run["root"] / "processed"
+    history = CardHistory.from_dict(json.loads((processed / "cards.json").read_text()))
+    live = []
+    for txn in pd.read_parquet(processed / "stream.parquet").to_dict("records"):
+        live.append(history.features(txn))
+        history.add(txn)
+    pd.testing.assert_frame_equal(
+        pd.DataFrame(live)[FEATURES], offline.reset_index(drop=True), check_dtype=False, rtol=1e-12
+    )

@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -86,3 +88,16 @@ def test_one_at_a_time_matches_batch(make_txns):
 def test_out_of_order_transactions_are_refused(make_txns):
     with pytest.raises(ValueError, match="time order"):
         build_features(make_txns({"ts": "2020-01-02"}, {"ts": "2020-01-01"}))
+
+
+def test_history_stored_as_json_gives_the_same_features(make_txns):
+    """Redis keeps history as JSON between purchases. Nothing may be lost on the way."""
+    df = random_txns(make_txns, 60)
+    history, live = CardHistory(), []
+    for txn in df.to_dict("records"):
+        live.append(history.features(txn))
+        history.add(txn)
+        history = CardHistory.from_dict(json.loads(json.dumps(history.to_dict())))
+    pd.testing.assert_frame_equal(
+        pd.DataFrame(live)[FEATURES], build_features(df), check_dtype=False, rtol=1e-12
+    )

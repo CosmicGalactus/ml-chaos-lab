@@ -1,12 +1,16 @@
-# Exact versions for the API image. They must match the versions that trained the model.
+# Exact versions for the Docker image. They must match the versions that trained the model.
+confluent-kafka==2.16.2
 fastapi==0.168.4
 joblib==1.6.0
 lightgbm==4.7.0
 numpy==2.5.5
 pandas==3.1.2
+psycopg==3.3.10
+psycopg-binary==3.3.10
 pyarrow==26.0.1
 pydantic==2.14.4
 PyYAML==6.0.5
+redis==8.2.1
 scikit-learn==1.10.0
 scipy==1.18.1
 uvicorn==0.58.0
