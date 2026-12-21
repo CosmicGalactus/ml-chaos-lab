@@ -13,7 +13,7 @@ from chaoslab.config import load_config
 from chaoslab.data.load import load_raw
 from chaoslab.data.split import time_split
 from chaoslab.data.validate import clean
-from chaoslab.features.card import build_features
+from chaoslab.features.card import CardHistory, build_features
 
 
 def prepare(config_path: str | Path) -> dict:
@@ -34,9 +34,10 @@ def prepare(config_path: str | Path) -> dict:
         feature_parts[block].to_parquet(out / f"{block}.parquet")
     # The stream block stays raw: live code has to build its own features.
     parts["stream"].to_parquet(out / "stream.parquet")
-    # Everything before it is what a live service would already know about each card.
-    past = df[df["ts"] < cutoffs["stream"]]
-    past[["card", "ts", "amount"]].to_parquet(out / "history.parquet", index=False)
+    # Everything before it is what the live platform would already know about each card.
+    known = CardHistory()
+    known.warm_up(df[df["ts"] < cutoffs["stream"]])
+    (out / "cards.json").write_text(json.dumps(known.to_dict()))
     rejected.to_csv(out / "rejected.csv", index=False)
 
     report = {

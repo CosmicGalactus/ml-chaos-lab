@@ -1,24 +1,24 @@
+"""The API. It reads card history from Redis and never changes it."""
+
 import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from chaoslab.features.card import FEATURES, build_features
+from chaoslab.features.card import FEATURES
 from chaoslab.serving.app import create_app
-from chaoslab.serving.export import export
+from chaoslab.serving.card_store import CardStore
 from chaoslab.serving.scorer import Scorer
 
 
-@pytest.fixture(scope="module")
-def bundle(run):
-    out = run["root"] / "bundle"
-    export(run["config"], out)
-    return out
+@pytest.fixture
+def client(bundle, cards):
+    return TestClient(create_app(Scorer.load(bundle), cards))
 
 
 @pytest.fixture
-def client(bundle):
-    return TestClient(create_app(Scorer.load(bundle)))
+def client_without_redis(bundle):
+    return TestClient(create_app(Scorer.load(bundle), CardStore("redis://127.0.0.1:1/0")))
 
 
 def txn(**changes):
@@ -40,49 +40,54 @@ def test_alert_is_raised_from_the_registered_threshold(client, run):
     assert body["alert"] == (body["score"] >= run["first"]["threshold"])
 
 
-def test_live_scores_equal_offline_scores(client, run, bundle):
-    """The guard against training/serving mismatch: same rows, same history, same scores."""
-    stream = pd.read_parquet(run["root"] / "processed" / "stream.parquet").head(150)
-    past = pd.read_parquet(bundle / "history.parquet")
-    columns = ["home_lat", "home_long", "merch_lat", "merch_long", "dob", "category"]
-    past = past.assign(**{c: stream[c].iloc[0] for c in columns})
-    offline = build_features(pd.concat([past, stream], ignore_index=True)).tail(len(stream))
-    expected = Scorer.load(bundle).model.predict_proba(offline[FEATURES])[:, 1]
-
+def test_score_uses_the_cards_live_history(client, run, bundle, offline):
+    """Each card's first streamed purchase must score exactly as it does offline."""
+    stream = pd.read_parquet(run["root"] / "processed" / "stream.parquet")
+    first = stream.drop_duplicates("card").drop(columns="is_fraud")
+    expected = Scorer.load(bundle).model.predict_proba(offline.loc[first["txn_id"], FEATURES])[:, 1]
     live = []
-    for row in stream.drop(columns="is_fraud").to_dict("records"):
+    for row in first.to_dict("records"):
         row["ts"], row["dob"] = row["ts"].isoformat(), str(row["dob"].date())
-        response = client.post("/predict", json=row)
-        assert response.status_code == 200, response.text
-        live.append(response.json()["score"])
+        live.append(client.post("/predict", json=row).json()["score"])
+    assert len(live) > 20
     np.testing.assert_allclose(live, expected, rtol=1e-9)
 
 
-@pytest.mark.parametrize("bad", [{"amount": -1}, {"amount": None}, {"merch_lat": 200}, {"ts": "soon"}])
-def test_invalid_transaction_is_refused(client, bad):
-    assert client.post("/predict", json=txn(**bad)).status_code == 422
-
-
-def test_missing_amount_is_refused(client):
-    body = txn()
-    del body["amount"]
-    assert client.post("/predict", json=body).status_code == 422
-
-
-def test_retry_gets_the_same_answer_and_is_not_counted_twice(bundle):
-    scorer = Scorer.load(bundle)
-    client = TestClient(create_app(scorer))
+def test_asking_twice_changes_nothing(client, cards):
     first = client.post("/predict", json=txn()).json()
     assert client.post("/predict", json=txn()).json() == first
-    later = {**txn(ts=pd.Timestamp("2030-01-01T12:10:00")), "dob": pd.Timestamp("1990-01-01")}
-    assert scorer.history.features(later)["count_1h"] == 1
+    assert cards.load(["new-card"]).to_dict() == {}
 
 
-def test_transaction_older_than_the_cards_last_one_is_refused(client):
-    client.post("/predict", json=txn())
-    response = client.post("/predict", json=txn(txn_id="n2", ts="2029-12-31T12:00:00"))
-    assert response.status_code == 409
+def test_transaction_older_than_the_cards_last_one_is_refused(client, known_card):
+    late = txn(card=known_card, ts="2001-01-01T00:00:00")
+    assert client.post("/predict", json=late).status_code == 409
 
 
-def test_health_reports_the_loaded_model(client):
-    assert client.get("/health").json() == {"status": "ok", "model": "fraud-unit", "version": "1"}
+@pytest.mark.parametrize(
+    "bad",
+    [{"amount": -1}, {"amount": None}, {"merch_lat": 200}, {"ts": "soon"}, {"category": "a\x00b"}],
+)
+def test_invalid_transaction_is_refused(client_without_redis, bad):
+    assert client_without_redis.post("/predict", json=txn(**bad)).status_code == 422
+
+
+def test_missing_amount_is_refused(client_without_redis):
+    body = txn()
+    del body["amount"]
+    assert client_without_redis.post("/predict", json=body).status_code == 422
+
+
+def test_without_redis_the_api_says_unavailable_instead_of_guessing(client_without_redis):
+    assert client_without_redis.post("/predict", json=txn()).status_code == 503
+
+
+def test_before_seeding_the_api_says_unavailable_instead_of_guessing(bundle, empty_cards):
+    client = TestClient(create_app(Scorer.load(bundle), empty_cards))
+    assert client.post("/predict", json=txn()).status_code == 503
+
+
+def test_health_reports_the_loaded_model(client_without_redis):
+    assert client_without_redis.get("/health").json() == {
+        "status": "ok", "model": "fraud-unit", "version": "1",
+    }

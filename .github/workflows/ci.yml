@@ -12,10 +12,26 @@ jobs:
         with: {python-version: "3.13", cache: pip}
       - run: pip install -e ".[dev]"
       - run: ruff check src tests
+      # The tests use real services. In CI they fail, not skip, if a service is missing.
+      - run: docker compose up -d --wait redis postgres redpanda
       - run: pytest
       - run: python -m chaoslab.data.sample
       - run: python -m chaoslab.data.prepare --config configs/sample.yaml
       - run: python -m chaoslab.training.train --config configs/sample.yaml
       - run: python -m chaoslab.serving.export --config configs/sample.yaml
+      # The whole platform, replaying one simulated day per second.
       - run: docker compose up --build -d --wait
+        env: {DATASET: sample, REPLAY_SPEED: 86400}
       - run: curl -fsS http://localhost:8000/health
+      - name: Every transaction in the stream gets a prediction
+        run: |
+          expected=$(python -c "import pyarrow.parquet as pq; print(pq.read_metadata('data/processed/sample/stream.parquet').num_rows)")
+          for _ in $(seq 60); do
+            stored=$(docker compose exec -T postgres psql -U chaoslab -tAc 'SELECT count(*) FROM predictions')
+            echo "$stored of $expected"
+            [ "$stored" = "$expected" ] && exit 0
+            sleep 2
+          done
+          exit 1
+      - run: docker compose logs --tail 60
+        if: failure()

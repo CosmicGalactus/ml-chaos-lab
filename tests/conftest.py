@@ -1,10 +1,29 @@
-import pandas as pd
-import pytest
-import yaml
+import json
+import os
+import socket
+import uuid
 
+import pandas as pd
+import psycopg
+import pytest
+import redis
+import yaml
+from confluent_kafka.admin import AdminClient
+
+from chaoslab.data.load import load_raw
 from chaoslab.data.prepare import prepare
 from chaoslab.data.sample import write_sample
+from chaoslab.data.validate import clean
+from chaoslab.features.card import build_features
+from chaoslab.serving.card_store import CardStore
+from chaoslab.serving.database import Database
+from chaoslab.serving.export import export
+from chaoslab.serving.scorer import Scorer
+from chaoslab.serving.worker import Worker
+from chaoslab.stream import create_topic
 from chaoslab.training.train import train
+
+KAFKA = "127.0.0.1:19092"
 
 
 @pytest.fixture
@@ -38,3 +57,91 @@ def run(tmp_path_factory):
     path = root / "config.yaml"
     path.write_text(yaml.safe_dump(config))
     return {"root": root, "config": path, "report": prepare(path), "first": train(path), "second": train(path)}
+
+
+@pytest.fixture(scope="session")
+def bundle(run):
+    """The exported champion, as the API and the worker receive it."""
+    out = run["root"] / "bundle"
+    export(run["config"], out)
+    return out
+
+
+@pytest.fixture(scope="session")
+def offline(run):
+    """The stream block's features computed the offline way: one pass over the raw file."""
+    df, _ = clean(load_raw([run["root"] / "sample.csv"]))
+    stream = pd.read_parquet(run["root"] / "processed" / "stream.parquet")
+    return build_features(df).tail(len(stream)).set_index(stream["txn_id"])
+
+
+@pytest.fixture(scope="session")
+def known_card(run):
+    """A card that already has history when the stream begins."""
+    return next(iter(json.loads((run["root"] / "processed" / "cards.json").read_text())))
+
+
+def need(service: str, port: int) -> None:
+    """Without the service, skip on a laptop but fail in CI, where it must be running."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    except OSError:
+        message = f"{service} is not running. Try: docker compose up -d --wait redis postgres redpanda"
+        pytest.fail(message) if os.environ.get("CI") else pytest.skip(message)
+
+
+@pytest.fixture
+def redis_url():
+    """Real Redis, on a numbered database that the live platform (number 0) never uses."""
+    need("Redis", 6379)
+    url = f"redis://127.0.0.1:6379/{os.environ.get('TEST_REDIS_DB', '15')}"
+    redis.Redis.from_url(url).flushdb()
+    return url
+
+
+@pytest.fixture
+def empty_cards(redis_url):
+    return CardStore(redis_url)
+
+
+@pytest.fixture
+def cards(empty_cards, run):
+    """Redis holding what is known about each card when the stream begins."""
+    empty_cards.seed(run["root"] / "processed" / "cards.json")
+    return empty_cards
+
+
+@pytest.fixture
+def database_url():
+    """A throwaway database on the real server, so the live platform's rows are never touched."""
+    need("PostgreSQL", 5432)
+    server, name = "postgresql://chaoslab:chaoslab@127.0.0.1:5432", f"test_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(f"{server}/chaoslab", autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {name}")
+        yield f"{server}/{name}"
+        admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
+
+
+@pytest.fixture
+def worker(bundle, cards, database_url):
+    return Worker(Scorer.load(bundle), cards, Database(database_url))
+
+
+@pytest.fixture
+def query(database_url):
+    def _query(sql):
+        with psycopg.connect(database_url) as connection:
+            return connection.execute(sql).fetchall()
+
+    return _query
+
+
+@pytest.fixture
+def topic():
+    """A throwaway topic, deleted afterwards."""
+    need("Redpanda", 19092)
+    name = f"test-{uuid.uuid4().hex[:12]}"
+    create_topic(KAFKA, name)
+    yield name
+    admin = AdminClient({"bootstrap.servers": KAFKA})
+    admin.delete_topics([name])[name].result(10)

@@ -1,0 +1,104 @@
+"""The stream worker with real Redis and PostgreSQL. test_stream.py adds Kafka."""
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from chaoslab.features.card import FEATURES
+from chaoslab.serving.worker import Event
+
+
+def event(offset, partition=0, **changes):
+    purchase = {
+        "txn_id": f"n{offset}", "ts": "2030-01-01T12:00:00", "card": "new-card", "amount": 25.0,
+        "category": "travel", "home_lat": 28.6, "home_long": 77.2, "merch_lat": 28.7,
+        "merch_long": 77.1, "dob": "1990-01-01", **changes,
+    }
+    return Event(partition, offset, json.dumps(purchase).encode())
+
+
+def counts_last_hour(query):
+    return dict(query("SELECT txn_id, (features->>'count_1h')::int FROM predictions"))
+
+
+def test_streamed_features_and_scores_equal_the_offline_ones(worker, run, offline, query):
+    stream = pd.read_parquet(run["root"] / "processed" / "stream.parquet")
+    rows = stream.drop(columns="is_fraud").to_dict("records")
+    events = [
+        event(i, **{**row, "ts": row["ts"].isoformat(), "dob": str(row["dob"].date())})
+        for i, row in enumerate(rows)
+    ]
+    for start in range(0, len(events), 100):
+        worker.process(events[start:start + 100])
+
+    stored = query("SELECT txn_id, features, score, model_version FROM predictions")
+    assert sorted(r[0] for r in stored) == sorted(stream["txn_id"])
+    assert {r[3] for r in stored} == {"1"}
+    expected = offline.loc[[r[0] for r in stored], FEATURES].reset_index(drop=True)
+    live = pd.DataFrame([r[1] for r in stored])[FEATURES]
+    numeric = [f for f in FEATURES if f != "category"]
+    # Sines and cosines may round differently in the last digit, so allow for that alone.
+    np.testing.assert_allclose(
+        live[numeric].astype(float), expected[numeric].astype(float), rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        [r[2] for r in stored], worker.scorer.model.predict_proba(expected)[:, 1], rtol=1e-9
+    )
+
+
+def test_first_purchase_on_a_card_is_stored_with_empty_history(worker, query):
+    worker.process([event(0)])
+    [(features,)] = query("SELECT features FROM predictions")
+    assert features["count_24h"] == 0 and features["hours_since_last"] is None
+
+
+def test_bad_events_are_set_aside_with_a_reason_and_the_rest_are_scored(worker, query):
+    no_amount = json.loads(event(1).value)
+    del no_amount["amount"]
+    garbage = b"\xff\x00 not json"
+    counts = worker.process([
+        Event(0, 0, garbage), Event(0, 1, json.dumps(no_amount).encode()), Event(0, 2, None), event(3),
+    ])
+    assert counts == {"scored": 1, "rejected": 3}
+    assert query("SELECT txn_id FROM predictions") == [("n3",)]
+    rejected = query("SELECT reason, detail, payload FROM rejected_events ORDER BY kafka_offset")
+    assert {r[0] for r in rejected} == {"invalid"}
+    assert rejected[0][2] == garbage
+    assert rejected[1][1] == "amount: missing"
+
+
+@pytest.mark.parametrize("dies_before", ["database", "cards"])
+def test_crash_around_either_save_counts_every_purchase_once(worker, query, monkeypatch, dies_before):
+    batch = [event(0), event(1, ts="2030-01-01T12:10:00")]
+
+    def power_cut(*_):
+        raise ConnectionError("power cut")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(getattr(worker, dies_before), "save", power_cut)
+        with pytest.raises(ConnectionError):
+            worker.process(batch)
+    assert worker.cards.position(0) is None  # so Kafka hands over the same batch again
+    worker.process(batch)
+    worker.process([event(2, ts="2030-01-01T12:20:00")])
+    assert counts_last_hour(query) == {"n0": 0, "n1": 1, "n2": 2}
+
+
+def test_purchase_sent_twice_is_counted_once(worker, query):
+    worker.process([event(0), event(1, txn_id="n0")])  # both copies in one batch
+    counts = worker.process([event(5, txn_id="n0"), event(6, ts="2030-01-01T12:10:00")])
+    assert counts == {"scored": 1, "duplicate": 1}
+    assert counts_last_hour(query) == {"n0": 0, "n6": 1}
+
+
+def test_purchase_older_than_the_cards_last_one_is_set_aside(worker, query):
+    counts = worker.process([event(0), event(1, ts="2030-01-01T11:00:00")])
+    assert counts == {"scored": 1, "rejected": 1}
+    assert query("SELECT kafka_offset, reason FROM rejected_events") == [(1, "out_of_order")]
+
+
+def test_position_moves_past_every_event_even_when_all_are_bad(worker):
+    worker.process([event(4, partition=0), Event(2, 8, b"bad"), Event(2, 9, b"bad")])
+    assert [worker.cards.position(p) for p in (0, 1, 2)] == [4, None, 9]

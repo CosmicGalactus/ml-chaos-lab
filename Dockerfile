@@ -15,8 +15,5 @@ RUN pip install --no-cache-dir --no-deps .
 RUN useradd --create-home app
 USER app
 
-ENV MODEL_DIR=/model
 EXPOSE 8000
-HEALTHCHECK --interval=10s --timeout=3s --start-period=60s \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
 CMD ["uvicorn", "--factory", "chaoslab.serving.app:create_app", "--host", "0.0.0.0", "--port", "8000"]
