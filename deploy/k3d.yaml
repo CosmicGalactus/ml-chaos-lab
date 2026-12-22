@@ -1,0 +1,33 @@
+# A small Kubernetes cluster: one node, running inside one Docker container. Used by deploy/k3d.sh.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata: {name: chaoslab}
+image: rancher/k3s:v1.37.4-k3s1
+network: ml-chaos-lab_default   # the network of compose.yaml, where the databases are
+kubeAPI: {hostIP: 127.0.0.1, hostPort: "6550"}   # by default, k3d opens this to the whole network
+ports:
+  - {port: "127.0.0.1:8000:30800", nodeFilters: ["server:0:direct"]}
+  - {port: "127.0.0.1:9090:30900", nodeFilters: ["server:0:direct"]}
+volumes:
+  - {volume: "${PROJECT}/models/serving:/model:ro", nodeFilters: ["server:0"]}
+  - {volume: "${PROJECT}/data/processed/${DATASET}:/data:ro", nodeFilters: ["server:0"]}
+files:
+  - description: Our programs stop on every failure and rely on a quick restart. Kubernetes would wait up to 5 minutes.
+    destination: /var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-chaoslab.conf
+    nodeFilters: ["server:0"]
+    source: |
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      crashLoopBackOff: {maxContainerRestartPeriod: 2s}
+options:
+  k3d: {wait: true, timeout: 180s, disableLoadbalancer: true}
+  kubeconfig: {updateDefaultKubeconfig: false, switchCurrentContext: false}
+  k3s:
+    extraArgs:   # parts that nothing here uses, because memory is scarce
+      - {arg: "--disable=traefik,servicelb,metrics-server,local-storage", nodeFilters: ["server:0"]}
+      - {arg: --disable-helm-controller, nodeFilters: ["server:0"]}
+      - {arg: --disable-network-policy, nodeFilters: ["server:0"]}
+      - {arg: --disable-cloud-controller, nodeFilters: ["server:0"]}
+      # Send replies between pods through the node. Otherwise they only find their way if the kernel has
+      # the module br_netfilter loaded, which Colima's virtual machine on a Mac does not.
+      - {arg: --kube-proxy-arg=masquerade-all=true, nodeFilters: ["server:0"]}

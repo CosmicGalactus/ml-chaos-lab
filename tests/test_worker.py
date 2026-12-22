@@ -1,16 +1,17 @@
 """The stream worker with real Redis and PostgreSQL. test_stream.py adds Kafka."""
 
 import json
+import time
 from datetime import datetime
 
 import numpy as np
 import pandas as pd
 import pytest
 from conftest import as_version
-from prometheus_client import REGISTRY
+from prometheus_client import REGISTRY, CollectorRegistry, generate_latest
 
 from chaoslab.features.card import FEATURES
-from chaoslab.serving.worker import Event, Worker
+from chaoslab.serving.worker import Event, Heartbeat, Worker
 from chaoslab.stream import StalePositionError
 
 
@@ -124,6 +125,20 @@ def test_a_broken_new_version_never_stops_the_stream(worker, bundle, releases, q
     releases.canary(as_version(bundle, "2")._replace(model=b"broken"), 0.5)
     assert worker.process([event(0), event(1, ts="2030-01-01T12:10:00")]) == {"scored": 2}
     assert set(query("SELECT model_version, shadow_version, shadow_score FROM predictions")) == {("1", "2", None)}
+
+
+def test_a_worker_that_hangs_stops_reporting(monkeypatch):
+    """A hanging program never crashes, so nobody would restart it. Kubernetes asks for its metrics
+    and restarts it when they fail, and Prometheus shows it as down."""
+    registry, heartbeat = CollectorRegistry(), Heartbeat()
+    registry.register(heartbeat)
+    assert generate_latest(registry) == b""
+    now = time.monotonic()
+    monkeypatch.setattr("chaoslab.serving.worker.time.monotonic", lambda: now + 61)
+    with pytest.raises(RuntimeError, match="stands still"):
+        generate_latest(registry)
+    heartbeat.beat()
+    generate_latest(registry)
 
 
 def test_purchase_sent_twice_is_counted_once(worker, query):

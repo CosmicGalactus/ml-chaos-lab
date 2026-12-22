@@ -1,0 +1,6 @@
+# What runs in Kubernetes. Settings come from the files that Compose uses, so the two cannot differ.
+namespace: chaoslab
+resources: [k8s/stores.yaml, k8s/platform.yaml, k8s/prometheus.yaml]
+configMapGenerator:
+  - {name: platform, envs: [platform.env]}
+  - {name: prometheus, files: [prometheus.yml]}

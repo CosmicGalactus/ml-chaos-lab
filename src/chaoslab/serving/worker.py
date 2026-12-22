@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 import prometheus_client
 from confluent_kafka import Consumer, KafkaException
+from prometheus_client.registry import Collector
 from pydantic import ValidationError
 
 from chaoslab import settings
@@ -35,6 +36,7 @@ from chaoslab.stream import (
 BATCH_SIZE = 500
 WAIT_SECONDS = 0.2    # how long to collect a batch: longer is more efficient, but slower to react
 REPORT_SECONDS = 10
+HANGS_AFTER = 60
 
 EVENTS = prometheus_client.Counter(
     "chaoslab_events_total", "Events read from Kafka, by what became of them", ["outcome"]
@@ -165,6 +167,25 @@ def step(consumer: Consumer, worker: Worker) -> Counter:
     return counts
 
 
+class Heartbeat(Collector):
+    """Makes the metrics fail when the main loop stands still.
+
+    They are served by another thread, which would go on answering for ever. Now Prometheus shows a
+    hanging worker as down, and Kubernetes restarts it.
+    """
+
+    def __init__(self) -> None:
+        self.beat()
+
+    def beat(self) -> None:
+        self._last = time.monotonic()
+
+    def collect(self) -> list:
+        if time.monotonic() - self._last > HANGS_AFTER:
+            raise RuntimeError(f"the worker stands still for over {HANGS_AFTER} seconds")
+        return []
+
+
 def install_first_release(releases: Releases, path: str | Path) -> Release:
     """A fresh platform starts with the exported champion. After that, the release log decides."""
     release = releases.newest()
@@ -191,12 +212,15 @@ def main() -> None:
     consumer = open_consumer(
         settings.KAFKA_SERVERS, TOPICS.transactions, "worker", last_offset=cards.position
     )
+    heartbeat = Heartbeat()
+    prometheus_client.REGISTRY.register(heartbeat)
     prometheus_client.start_http_server(settings.WORKER_METRICS_PORT, settings.METRICS_HOST)
     log.info(describe(release))
 
     totals, reported = Counter(), time.monotonic()
     while True:
         totals += step(consumer, worker)
+        heartbeat.beat()
         if totals and time.monotonic() - reported >= REPORT_SECONDS:
             log.info(" ".join(f"{name}={count}" for name, count in totals.items()))
             totals, reported = Counter(), time.monotonic()

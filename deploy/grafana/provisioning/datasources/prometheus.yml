@@ -3,6 +3,6 @@ datasources:
   - name: Prometheus
     uid: prometheus
     type: prometheus
-    url: http://prometheus:9090
+    url: $PROMETHEUS_URL
     isDefault: true
     jsonData: {timeInterval: 5s}   # must match scrape_interval in prometheus.yml
