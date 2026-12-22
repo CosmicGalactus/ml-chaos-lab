@@ -275,7 +275,8 @@ def step(
     It measures even if no label came, because missing labels are themselves worth noticing.
     """
     labels.collect()
-    if time.monotonic() < due:
+    started = time.monotonic()
+    if started < due:
         return due
     moment = clock.look()
     # After a break, many labels may be waiting. Measured without them, the accuracy would be wrong,
@@ -285,7 +286,7 @@ def step(
     now, silent = (moment.now, moment.silent) if moment else (None, 0)
     # The model is read anew each time, because a release replaces it.
     results.update(measure(labels.database, now, *read_model(folder), silent))
-    return time.monotonic() + MEASURE_EVERY
+    return started + MEASURE_EVERY
 
 
 def main() -> None:
