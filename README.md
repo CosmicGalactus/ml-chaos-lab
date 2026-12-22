@@ -91,25 +91,33 @@ You need Python 3.12 or newer. On a Mac, LightGBM also needs `brew install libom
    stream and all predictions and begin again, use `docker compose down -v`. You need this after
    changing the data, and the worker refuses to start until you do.
 
-   If you ran an older version of this project, do it once as well: Redpanda reads its settings
-   only when it starts on an empty volume.
+   If you ran an older version of this project, do it once as well. The network and the tables of the
+   database have changed, and Redpanda reads its settings only when it starts on an empty volume.
 
 ### On Kubernetes
 
 The same platform can run on a small cluster on your computer. You need `k3d` and `kubectl` (on a Mac:
-`brew install k3d kubectl`). Do steps 1 to 5 and the export of step 6, then:
+`brew install k3d kubectl`) and Docker 28 or newer. Do steps 1 to 5 and the export of step 6, then:
 
 ```bash
 deploy/k3d.sh
 ```
 
-Everything else works as described above, including the dashboard, the API and the release commands.
-The script can also take over from a platform that runs with Compose, in the middle of the stream. Run
-it again after changing the code. To go back to Compose:
+The dashboard, the API and the release commands work as described above. The script can also take over
+from a platform that runs with Compose, in the middle of the stream. Run it again after changing the
+code.
+
+To see what a program says:
+
+```bash
+KUBECONFIG=.k3d/kubeconfig kubectl -n chaoslab logs -f worker-0
+```
+
+Deleting the cluster loses only the graphs. Always do that first, before you stop the platform
+(`docker compose down`) or go back to Compose (`docker compose up --build -d --wait`):
 
 ```bash
 k3d cluster delete chaoslab
-docker compose up --build -d --wait
 ```
 
 ## How it works
@@ -335,7 +343,7 @@ was scored, set aside or ignored as a repeat.
 ## Kubernetes decisions
 
 - **Code is a rollout, a model is data.** Kubernetes replaces our programs when the code changes, and
-  goes back if the new version does not start. A new model is only a row in the release log. So a
+  the start script goes back if the new version does not start. A new model is only a row in the release log. So a
   rollback of the model takes seconds, needs no new pod, and works the same under Compose.
 - **The databases stay outside the cluster**, as in many companies. Compose and Kubernetes share one set
   of data and one release log, so a version that was rolled back cannot return by switching between
@@ -403,7 +411,9 @@ Real data, one simulated day in twelve seconds, on a Mac with 8 GB of memory (Do
 A new version of the code that crashes at once is the slowest case. The start script waits 90 seconds
 for it, then goes back to the old version. Until then purchases wait in Kafka, and none is lost.
 
-@@K8S@@
+All of this happened in one replay, which began under Compose and moved to Kubernetes after 38,607
+purchases. At the end, all 277,859 predictions and labels were there, and every feature value, score
+and card history was equal to the offline calculation.
 
 An empty cluster needs 0.33 GB of memory. With the whole platform, 1.9 GB were in use, and 2.2 GB with
 three workers.

@@ -3,7 +3,8 @@
 apiVersion: v1
 kind: Service
 metadata: {name: worker}
-spec: {clusterIP: None, selector: {app: worker}, ports: [{port: 9100}]}   # lists every copy for Prometheus
+# Lists every copy for Prometheus, also those that have only just started.
+spec: {clusterIP: None, publishNotReadyAddresses: true, selector: {app: worker}, ports: [{port: 9100}]}
 ---
 apiVersion: apps/v1
 kind: StatefulSet   # it stores nothing, but its fixed name gets it the same cards back after a restart
@@ -27,7 +28,8 @@ spec:
           imagePullPolicy: Never   # loaded from this computer, never downloaded
           envFrom: [{configMapRef: {name: platform}}]
           resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 512Mi}}
-          startupProbe: {httpGet: {path: /metrics, port: 9100}, periodSeconds: 2, failureThreshold: 60}
+          # It answers before its first purchases, so a version that fails on those must not look started.
+          startupProbe: {httpGet: {path: /metrics, port: 9100}, initialDelaySeconds: 10, periodSeconds: 2, failureThreshold: 60}
           livenessProbe: {httpGet: {path: /metrics, port: 9100}, timeoutSeconds: 5}   # fails if the worker hangs
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts:
@@ -42,7 +44,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata: {name: monitor}
-spec: {selector: {app: monitor}, ports: [{port: 9101}]}
+spec: {publishNotReadyAddresses: true, selector: {app: monitor}, ports: [{port: 9101}]}
 ---
 apiVersion: apps/v1
 kind: StatefulSet   # for its fixed name, like the worker
@@ -66,7 +68,7 @@ spec:
           imagePullPolicy: Never   # loaded from this computer, never downloaded
           envFrom: [{configMapRef: {name: platform}}]
           resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 512Mi}}
-          startupProbe: {httpGet: {path: /metrics, port: 9101}, periodSeconds: 2, failureThreshold: 60}
+          startupProbe: {httpGet: {path: /metrics, port: 9101}, initialDelaySeconds: 10, periodSeconds: 2, failureThreshold: 60}
           # Fails when nothing was measured for a minute. It gets time to read labels after a long break.
           livenessProbe: {httpGet: {path: /metrics, port: 9101}, timeoutSeconds: 5, periodSeconds: 30, failureThreshold: 10}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
@@ -99,8 +101,10 @@ spec:
           resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 512Mi}}
           lifecycle: {preStop: {sleep: {seconds: 3}}}   # until no new requests are sent here
           startupProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 2, failureThreshold: 90}
-          readinessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 5, timeoutSeconds: 5}
-          livenessProbe: {httpGet: {path: /metrics/, port: 8000}, timeoutSeconds: 5}   # not /health: a restart would not repair PostgreSQL
+          # Not /health from here on. If PostgreSQL is down, a restart would not repair it, and the API
+          # should go on saying so instead of being cut off.
+          readinessProbe: {httpGet: {path: /metrics/, port: 8000}, periodSeconds: 5, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /metrics/, port: 8000}, timeoutSeconds: 5}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts: [{name: tmp, mountPath: /tmp}]
       volumes: [{name: tmp, emptyDir: {}}]

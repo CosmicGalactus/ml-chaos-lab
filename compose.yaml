@@ -1,6 +1,8 @@
 # The whole platform on one laptop. Every port is bound to 127.0.0.1, so nothing outside this
 # computer can connect. That is the only reason a simple password is acceptable here.
 
+name: ml-chaos-lab   # the same in every folder, because deploy/k3d.yaml needs the name of the network
+
 # None of these need special rights, so a hole in one should give an attacker as little as possible.
 x-locked: &locked
   cap_drop: [ALL]

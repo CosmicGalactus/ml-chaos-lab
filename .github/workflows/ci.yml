@@ -41,8 +41,8 @@ jobs:
       - run: docker compose logs --tail 60
         if: failure()
 
-  # The same platform and the same drill, with our programs in Kubernetes. Not on main as well: its
-  # files are those of the pull request, and minutes for private repositories are limited.
+  # The same platform and the same drill, with our programs in Kubernetes. Not again after a merge,
+  # because minutes for private repositories are limited.
   kubernetes:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -68,16 +68,25 @@ jobs:
         env: {DATASET: sample, REPLAY_SPEED: 7200}
       - run: curl -fsS http://localhost:8000/health
       - name: Nothing can be reached from outside this computer
-        run: "! docker ps --format '{{.Names}} {{.Ports}}' | grep -E '0\\.0\\.0\\.0:|\\[::\\]:'"
+        run: |
+          ports=$(docker ps --format '{{.Names}} {{.Ports}}')
+          echo "$ports"
+          ! echo "$ports" | grep -E '0\.0\.0\.0:|\[::\]:'
       - name: A bad model is replaced by one command, and no purchase or label is lost
         run: >
           python deploy/drill.py --config configs/sample.yaml
           --kill "kubectl -n chaoslab delete pod worker-0 --force --grace-period=0"
-      - run: python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc
+      - name: The dashboard gets an answer for every other number
+        run: |
+          for _ in $(seq 30); do
+            python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc > answers.txt && break
+            sleep 2
+          done
+          python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc
       - name: What happened, if something failed
         if: failure()
         run: |
-          kubectl -n chaoslab get pods
+          kubectl -n chaoslab get pods || true
           for program in statefulset/worker statefulset/monitor deployment/api deployment/prometheus; do
             kubectl -n chaoslab logs $program --tail 40 || true
           done
