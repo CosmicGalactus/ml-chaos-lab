@@ -1,0 +1,5 @@
+type: bad_model
+severity: high      # low, medium or high
+start_after_hours: 12   # simulated hours from now
+duration_hours: 96
+seed: 1             # another seed gives another fault of the same kind

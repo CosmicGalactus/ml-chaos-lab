@@ -62,6 +62,7 @@ def fit_lightgbm(train: pd.DataFrame, valid: pd.DataFrame) -> Pipeline:
     return Pipeline([("encode", encode), ("model", model)])
 
 
+FAULT_TAG = "made_for_fault"
 MODELS = {"logistic_regression": fit_logistic, "lightgbm": fit_lightgbm}
 
 
@@ -69,16 +70,24 @@ def _score(model: Pipeline, block: pd.DataFrame) -> np.ndarray:
     return model.predict_proba(block[FEATURES])[:, 1]
 
 
-def train(config_path: str | Path, shuffle_labels: bool = False) -> dict:
-    config = load_config(config_path)
+def train(
+    config: str | Path | dict, shuffle_labels: float = 0, seed: int = 0, for_a_fault: str | None = None
+) -> dict:
+    """`shuffle_labels` is the share of labels that get mixed up. A model `for_a_fault` is marked, and
+    never becomes the candidate."""
+    if not isinstance(config, dict):
+        config = load_config(config)
     folder = Path(config["processed_dir"])
     blocks = {b: pd.read_parquet(folder / f"{b}.parquet") for b in ("train", "valid", "test")}
     if shuffle_labels:
         # Validation too: it decides when training stops, and would still teach the model a little.
         # The test block stays true, so its score in the registry shows how bad the model is.
+        rng = np.random.default_rng(seed)
         for block in ("train", "valid"):
-            mixed = np.random.default_rng(0).permutation(blocks[block]["is_fraud"])
-            blocks[block] = blocks[block].assign(is_fraud=mixed)
+            labels = blocks[block]["is_fraud"].to_numpy().copy()
+            chosen = np.flatnonzero(rng.random(len(labels)) < shuffle_labels)
+            labels[chosen] = rng.permutation(labels[chosen])
+            blocks[block] = blocks[block].assign(is_fraud=labels)
     valid, test = blocks["valid"], blocks["test"]
 
     # Each config gets its own experiment and registry name, so a model trained on
@@ -120,14 +129,39 @@ def train(config_path: str | Path, shuffle_labels: bool = False) -> dict:
             metadata={"features": FEATURES, "threshold": threshold},
         )
 
+    version = str(info.registered_model_version)
+    if for_a_fault:
+        mlflow.MlflowClient().set_model_version_tag(name, version, FAULT_TAG, for_a_fault)
     return {
         "valid_pr_auc": {m: f[2] for m, f in fitted.items()},
         "winner": winner,
         "threshold": threshold,
         "test": test_result,
         "registered": f"{name} v{info.registered_model_version}",
-        "alias": _set_alias(name, info.registered_model_version),
+        "version": version,
+        "alias": None if for_a_fault else _set_alias(name, version),
     }
+
+
+def fault_version(config: dict, shuffle_labels: float, seed: int) -> str:
+    """The version trained on these mixed-up labels. It is trained once and then used again, so
+    repeated experiments get the very same model."""
+    name = f"{shuffle_labels}/{seed}"
+    for version, tag in _fault_tags(config).items():
+        if tag == name:
+            return version
+    return train(config, shuffle_labels, seed, for_a_fault=name)["version"]
+
+
+def fault_versions(config: dict) -> set[str]:
+    """All versions that were made bad on purpose."""
+    return set(_fault_tags(config))
+
+
+def _fault_tags(config: dict) -> dict[str, str]:
+    mlflow.set_tracking_uri(config["tracking_uri"])
+    versions = mlflow.MlflowClient().search_model_versions(f"name='fraud-{config['name']}'")
+    return {str(v.version): v.tags[FAULT_TAG] for v in versions if FAULT_TAG in v.tags}
 
 
 def _set_alias(name: str, version: str) -> str:
@@ -147,6 +181,7 @@ def _champion(name: str) -> str | None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
-    parser.add_argument("--shuffle-labels", action="store_true")
+    parser.add_argument("--shuffle-labels", type=float, nargs="?", const=1.0, default=0.0,
+                        help="mix up this share of the labels, or all of them")
     args = parser.parse_args()
     print(json.dumps(train(args.config, args.shuffle_labels), indent=2))

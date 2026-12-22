@@ -14,6 +14,8 @@ DATABASE_URL = os.environ.get(
 # The model that a fresh platform starts with. Later ones come from PostgreSQL.
 CHAMPION_FILE = os.environ.get("CHAMPION_FILE", "models/serving/champion.zip")
 DATA_DIR = os.environ.get("DATA_DIR", "data/processed/real")
+# A fault that is injected on purpose, if there is one. See src/chaoslab/chaos.
+FAULT_FILE = os.environ.get("FAULT_FILE", "experiments/active/fault.json")
 REPLAY_SPEED = float(os.environ.get("REPLAY_SPEED", "1440"))  # one simulated day per minute
 # Where Prometheus reads the metrics. Each container opens it to its own private network only.
 METRICS_HOST = os.environ.get("METRICS_HOST", "127.0.0.1")
