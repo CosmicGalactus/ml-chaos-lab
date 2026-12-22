@@ -27,7 +27,7 @@ services:
   redpanda:   # speaks the Kafka protocol
     <<: *locked
     read_only: false   # it writes its own settings when it starts
-    image: redpandadata/redpanda:v26.2.8
+    image: redpandadata/redpanda:v26.3.2
     restart: unless-stopped
     command:
       - redpanda
@@ -73,7 +73,7 @@ services:
     <<: *locked
     user: postgres
     tmpfs: [/tmp, "/var/run/postgresql:uid=70,gid=70"]
-    image: postgres:18.7-alpine
+    image: postgres:19.0-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: chaoslab
