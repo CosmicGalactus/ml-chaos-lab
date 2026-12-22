@@ -129,6 +129,15 @@ services:
       redpanda: {condition: service_healthy}
       postgres: {condition: service_healthy}
 
+  recovery:   # opens an incident when the monitor's numbers look wrong, and does something about it
+    <<: *app
+    command: ["python", "-m", "chaoslab.recovery.recover"]
+    volumes: []   # PostgreSQL is all it needs
+    mem_limit: 128m
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+
   prometheus:   # collects the numbers that the other services publish
     <<: *locked
     image: prom/prometheus:v3.17.0

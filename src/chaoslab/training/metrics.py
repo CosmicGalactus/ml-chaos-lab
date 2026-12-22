@@ -14,7 +14,11 @@ def _days(ts: pd.Series) -> int:
 
 def pick_threshold(scores: np.ndarray, ts: pd.Series, alerts_per_day: float) -> float:
     """Lowest threshold whose alerts fit the budget that a review team could handle."""
-    budget = int(alerts_per_day * _days(ts))
+    return threshold_for(scores, int(alerts_per_day * _days(ts)))
+
+
+def threshold_for(scores: np.ndarray, budget: int) -> float:
+    """Lowest threshold with at most so many alerts."""
     ranked = np.sort(scores)[::-1]
     if budget >= len(ranked):
         return float(ranked[-1])

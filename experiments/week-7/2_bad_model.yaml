@@ -1,0 +1,5 @@
+type: bad_model
+severity: high
+start_day: 8
+duration_days: 4
+seed: 1

@@ -14,10 +14,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with: {python-version: "3.13", cache: pip}
       - run: pip install -c requirements-serving.txt -e ".[dev]"
-      - run: ruff check src tests deploy
+      - run: ruff check src tests deploy flows
       # The tests use real services. In CI they fail, not skip, if a service is missing.
       - run: docker compose up -d --wait redis postgres redpanda
       - run: pytest
+      - name: The retraining also works as a Prefect flow
+        run: |
+          python -m venv .venv-prefect
+          .venv-prefect/bin/pip install -q -e . -r flows/requirements.txt pytest httpx
+          .venv-prefect/bin/python -m pytest tests/test_flow.py
       - run: python -m chaoslab.data.sample
       - run: python -m chaoslab.data.prepare --config configs/sample.yaml
       - run: python -m chaoslab.training.train --config configs/sample.yaml
@@ -30,19 +35,24 @@ jobs:
       - run: curl -fsS http://localhost:8000/health
       - name: An injected fault hits every purchase that it should
         run: |
-          sed 's/^start_day: .*/start_day: 5/; s/^duration_days: .*/duration_days: 1/' experiments/faults/data_drift.yaml > one_day.yaml
+          sed 's/^start_day: .*/start_day: 5/; s/^duration_days: .*/duration_days: 1/' experiments/faults/broken_schema.yaml > one_day.yaml
           python -m chaoslab.chaos.inject one_day.yaml --config configs/sample.yaml | tee fault.txt
           grep -E ' ([1-9][0-9]*) of \1 planned' fault.txt
-      - name: A bad model is replaced by one command, and no purchase or label is lost
+      - name: The platform removes a bad model by itself, and no purchase or label is lost
         run: python deploy/drill.py --config configs/sample.yaml
-      # The sample is too small for the drift check and for accuracy within the trial. Tests cover both.
+      - name: It has found the cause of the injected fault, and simple rules have answered meanwhile
+        run: |
+          python -m chaoslab.chaos.results | tee results.txt
+          grep -E '^broken_schema .* broken_schema .* bridged' results.txt
+      # The sample is too small for the checks that need 1,000 purchases a day, and for accuracy within the
+      # trial. Tests cover them.
       - name: The dashboard gets an answer for every other number, including the live PR-AUC
         run: |
           for _ in $(seq 30); do
-            python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc > answers.txt && break
+            python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc --skip alert_share > answers.txt && break
             sleep 2
           done
-          python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc
+          python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc --skip alert_share
       - run: docker compose logs --tail 60
         if: failure()
 
@@ -77,22 +87,22 @@ jobs:
           ports=$(docker ps --format '{{.Names}} {{.Ports}}')
           echo "$ports"
           ! echo "$ports" | grep -E '0\.0\.0\.0:|\[::\]:'
-      - name: A bad model is replaced by one command, and no purchase or label is lost
+      - name: The platform removes a bad model by itself, and no purchase or label is lost
         run: >
           python deploy/drill.py --config configs/sample.yaml
           --kill "kubectl -n chaoslab delete pod worker-0 --force --grace-period=0"
       - name: The dashboard gets an answer for every other number
         run: |
           for _ in $(seq 30); do
-            python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc > answers.txt && break
+            python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc --skip alert_share > answers.txt && break
             sleep 2
           done
-          python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc
+          python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc --skip alert_share
       - name: What happened, if something failed
         if: failure()
         run: |
           kubectl -n chaoslab get pods || true
-          for program in statefulset/worker statefulset/monitor deployment/api deployment/prometheus; do
+          for program in statefulset/worker statefulset/monitor deployment/recovery deployment/api deployment/prometheus; do
             kubectl -n chaoslab logs $program --tail 40 || true
           done
           docker compose logs --tail 40

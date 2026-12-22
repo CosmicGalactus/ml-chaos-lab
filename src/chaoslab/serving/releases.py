@@ -80,10 +80,11 @@ class Releases:
             query = "SELECT info FROM models WHERE version = %s"
             return connection.execute(query, [version]).fetchone()[0]
 
-    def withdrawn(self) -> set[str]:
-        """Versions that were rolled back and not released again since."""
+    def withdrawn(self, trials_count: bool = True) -> set[str]:
+        """Versions that were rolled back and not released again since. If trials do not count, only being
+        the champion again makes up for it."""
         with self._connect() as connection:
-            return _withdrawn(history(connection))
+            return _withdrawn(history(connection), trials_count)
 
     def scored_by(self, version: str) -> int:
         """How many purchases a version scored in its newest trial."""
@@ -99,7 +100,8 @@ class Releases:
             return log.now or log.add("start", bundle.version, bundle.version, store=bundle)
 
     def canary(
-        self, bundle: Bundle, share: float, *, by_name: bool = False, after: int | None = None
+        self, bundle: Bundle, share: float, *, by_name: bool = False, after: int | None = None,
+        reason: str = "",
     ) -> Release:
         """Put a version on trial, or change the share of the one that already is.
 
@@ -122,9 +124,9 @@ class Releases:
             champion = load_model(log.connection, now.champion)
             if champion.info["model"] != bundle.info["model"]:
                 raise RefusedError(f"The platform runs {champion.info['model']}, not {bundle.info['model']}")
-            return log.add("canary", version, now.champion, version, share, store=bundle)
+            return log.add("canary", version, now.champion, version, share, reason, store=bundle)
 
-    def promote(self, version: str) -> Release:
+    def promote(self, version: str, reason: str = "") -> Release:
         """Make the version on trial the champion. It must have proven that it can score."""
         with self._change() as log:
             now = log.running()
@@ -137,12 +139,15 @@ class Releases:
                 raise RefusedError(f"Version {version} has not scored a single purchase yet")
             if failed:
                 raise RefusedError(f"Version {version} failed to score {failed} purchases")
-            return log.add("promote", version, version)
+            return log.add("promote", version, version, reason=reason)
 
-    def rollback(self, version: str, reason: str = "", to: str | None = None) -> Release:
+    def rollback(
+        self, version: str, reason: str = "", to: str | None = None, *, only_trial: bool = False
+    ) -> Release:
         """Stop a version, whatever it is doing. Doing it twice, or too early, does no harm.
 
-        If it is the champion, the last good one before it takes over, or the one named in `to`.
+        If it is the champion, the last good one before it takes over, or the one named in `to`. With
+        `only_trial`, this is refused.
 
         It names the bad version on purpose. "One step back" would hit the healthy champion if the
         bad version was never released, or was rolled back a moment ago by someone else.
@@ -152,6 +157,8 @@ class Releases:
             if version == now.canary:
                 return log.add("rollback", version, now.champion, reason=reason)
             if version == now.champion:
+                if only_trial:
+                    raise RefusedError(f"Version {version} is the champion by now")
                 replacement = _replacement(history(log.connection), version, to)
                 return log.add("rollback", version, replacement, reason=reason)
             if version in _withdrawn(history(log.connection)):

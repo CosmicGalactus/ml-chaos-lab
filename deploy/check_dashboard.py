@@ -15,7 +15,7 @@ from pathlib import Path
 
 GRAFANA = "http://localhost:3000/api/datasources/proxy/uid/prometheus/api/v1/query?"
 DASHBOARD = Path(__file__).parent / "grafana/dashboards/chaoslab.json"
-SERVICES = ("worker", "monitor", "api", "redpanda")
+SERVICES = ("worker", "monitor", "recovery", "api", "redpanda")
 
 
 def ask(query: str) -> list:

@@ -1,0 +1,5 @@
+type: broken_schema
+severity: medium
+start_day: 3
+duration_days: 2
+seed: 1

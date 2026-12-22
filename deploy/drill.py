@@ -1,4 +1,5 @@
-"""The bad release, for practice: try a useless model on the running platform, then replace it.
+"""The bad release, for practice: try a useless model on the running platform, and wait until the platform
+has noticed that and removed it by itself.
 
 Train the useless model first. The worker is killed twice, during the trial and after the rollback.
 In the end, SQL checks that nothing was lost and that the bad version never answered again.
@@ -14,7 +15,6 @@ import time
 
 import psycopg
 import pyarrow.parquet as pq
-from check_dashboard import ask
 
 from chaoslab import settings
 from chaoslab.config import load_config
@@ -38,11 +38,6 @@ CHECKS = {
 
 def release(*arguments: str) -> None:
     subprocess.run([sys.executable, "-m", "chaoslab.serving.release", *arguments], check=True)
-
-
-def reading(query: str) -> float | None:
-    result = ask(query)
-    return float(result[0]["value"][1]) if result else None
 
 
 def wait_for(what: str, look, seconds: int):
@@ -74,14 +69,14 @@ def main() -> None:
     print(f"\nVersion {bad} answers half of the purchases. Killing the worker.", flush=True)
     subprocess.run(args.kill, shell=True, check=True, capture_output=True)
 
-    agreement = wait_for("the versions are compared", lambda: reading("chaoslab_trial_agreement"), args.patience)
-    print(f"Both versions agree on {agreement:.0%} of the alerts, which is far too little.\n", flush=True)
-    if agreement > 0.3:
-        sys.exit("FAILED: a useless model should not agree with the champion")
+    def rolled_back():
+        """By the platform itself. Every release that it makes names an incident."""
+        return next((r for r in releases.history() if r.action == "rollback" and r.version == bad), None)
 
-    started = time.monotonic()
-    release("rollback", bad, "--config", args.config, "--reason", "drill")
-    print(f"The whole command took {time.monotonic() - started:.1f} s. Killing the worker again.", flush=True)
+    noticed = wait_for("the platform has removed the bad version", rolled_back, args.patience)
+    if not noticed.reason.startswith("incident"):
+        sys.exit("FAILED: someone else has removed it")
+    print(f"The platform has rolled it back by itself ({noticed.reason}). Killing the worker again.", flush=True)
     subprocess.run(args.kill, shell=True, check=True, capture_output=True)
     before = releases.newest()
     release("rollback", bad, "--config", args.config)
@@ -89,10 +84,12 @@ def main() -> None:
         sys.exit("FAILED: a second rollback must not change anything")
 
     expected = pq.read_metadata(f"{config['processed_dir']}/stream.parquet").num_rows
-    for table in ("predictions", "labels"):
-        wait_for(f"all {expected} {table}",
-                 lambda table=table: count(f"SELECT count(*) FROM {table}") == expected, args.patience)
-    print(f"\n{expected} purchases, each with one prediction and one label")
+    # A broken purchase is set aside and has no prediction. It may be there twice if the replay restarts.
+    handled = "SELECT count(txn_id) FROM (SELECT txn_id FROM predictions UNION SELECT txn_id FROM rejected_events)"
+    for what, query in ((f"all {expected} purchases", handled), ("all labels", "SELECT count(*) FROM labels")):
+        wait_for(what, lambda query=query: count(query) == expected, args.patience)
+    aside = expected - count("SELECT count(*) FROM predictions")
+    print(f"\n{expected} purchases, each with a label. {aside} were set aside, and the others have one prediction")
     # Without these two, the checks below would prove nothing.
     answered = count("SELECT count(*) FROM predictions WHERE model_version = %(bad)s")
     later = count(f"SELECT count(*) FROM predictions WHERE release_id >= {before.id}")

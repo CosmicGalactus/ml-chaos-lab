@@ -62,7 +62,13 @@ MIN_PURCHASES = 1_000
 MIN_HOURS = 22 / 24
 QUIET = timedelta(hours=6)  # when purchases stay away for longer, the last ones are old news
 
+# Long enough that even at a speed of 7200, every purchase is in at least one round.
+RECENTLY = timedelta(hours=12)
+
 NEVER_SCORED = "none"  # stands in for the model version
+SIMPLE_RULES = "simple rules"  # the same, for purchases that were set aside and answered by them
+# It would give a bad model away, and whoever looks for a cause must not know it.
+NOT_STORED = {"test_pr_auc"}
 
 LABELS = Counter("chaoslab_labels_total", "Labels read from Kafka", ["outcome"])
 for outcome in ("new", "duplicate", "corrected", "invalid"):
@@ -162,6 +168,10 @@ def _measure(database, release, now, silent) -> list[Metric]:
                {(): release.share}),
         _gauge("test_pr_auc", "PR-AUC on the test block, for comparison",
                {(info["version"],): info["test_pr_auc"]}, "model_version"),
+        _gauge("expected_recall", "Share of the frauds that the champion caught in its offline test",
+               {(info["version"],): info["test_recall"]}, "model_version"),
+        _gauge("expected_alert_share", "Share of purchases with an alert, when its threshold was chosen",
+               {(info["version"],): info["alert_share"]}, "model_version"),
     ]
     if now is None:
         return metrics
@@ -185,6 +195,13 @@ def _measure(database, release, now, silent) -> list[Metric]:
         {(): overdue},
     ))
 
+    newest, answered = database.processed(now, RECENTLY)
+    if newest and newest >= now - QUIET:
+        metrics.append(_gauge(
+            "processed_recently", f"Messages of {RECENTLY.seconds // 3600} simulated hours, by who answered",
+            {(who,): count for who, count in answered.items()}, "answered_by",
+        ))
+
     recent = database.scored(now - max(DRIFT_INPUTS) * DAY - QUIET, now)
     last_day = recent[recent["event_time"] > now - DAY]
     metrics += _volume(last_day, release)
@@ -204,6 +221,7 @@ def _measure(database, release, now, silent) -> list[Metric]:
         metrics += _trial(
             recent[recent["release_id"].isin(ids)], labelled[labelled["release_id"].isin(ids)],
             trial[-1], running=release.canary is not None,
+            gated="gate" in database.facts(trial[-1].canary)[0],
         )
     return metrics
 
@@ -212,12 +230,14 @@ def _accuracy(labelled: pd.DataFrame, champion: str, now: datetime) -> list[Metr
     """The champion on everything it scored, and what the platform as a whole caught."""
     window = f"the last {LABEL_DAYS} simulated days of labels"
     live = quality(scored_by(labelled, champion))
-    versions = labelled["model_version"].fillna(NEVER_SCORED)
+    by_rules = labelled["model_version"].isna() & labelled["rule_alert"].notna()
+    versions = labelled["model_version"].mask(by_rules, SIMPLE_RULES).fillna(NEVER_SCORED)
     purchases = {NEVER_SCORED: 0, **labelled.groupby(versions).size()}
     frauds = {NEVER_SCORED: 0, **labelled.groupby(versions)["is_fraud"].sum()}
     all_frauds, caught = sum(frauds.values()), 0
     if all_frauds >= MIN_FRAUDS:
-        caught = labelled.loc[labelled["is_fraud"].astype(bool), "alert"].eq(True).sum()
+        alert = labelled["alert"].eq(True) | labelled["rule_alert"].eq(True)
+        caught = alert[labelled["is_fraud"].astype(bool)].sum()
     days = (now - labelled["known_at"].min()) / DAY if len(labelled) else 0
     return [
         _gauge("label_window_days", "Simulated days of labels so far, at most the whole window",
@@ -241,7 +261,11 @@ def _volume(last_day: pd.DataFrame, release: Release) -> list[Metric]:
     by_version = last_day.groupby("model_version")["alert"]
     none = dict.fromkeys(filter(None, (release.champion, release.canary)), 0)
     purchases, alerts = {**none, **by_version.size()}, {**none, **by_version.sum()}
+    champion = scored_by(last_day, release.champion)["alert"]
+    share = {(release.champion,): champion.astype(bool).mean()} if len(champion) >= MIN_PURCHASES else {}
     return [
+        _gauge("alert_share", "Share of the last day's purchases for which the champion raises an alert",
+               share, "model_version"),
         _gauge("purchases_last_day", "Purchases answered in the last simulated day",
                {(v,): count for v, count in purchases.items()}, "model_version"),
         _gauge("alerts_last_day", "Alerts raised in the last simulated day",
@@ -249,7 +273,9 @@ def _volume(last_day: pd.DataFrame, release: Release) -> list[Metric]:
     ]
 
 
-def _trial(recent: pd.DataFrame, labelled: pd.DataFrame, trial: Release, running: bool) -> list[Metric]:
+def _trial(
+    recent: pd.DataFrame, labelled: pd.DataFrame, trial: Release, running: bool, gated: bool
+) -> list[Metric]:
     """The version on trial against the champion, on the same purchases."""
     metrics = []
     if running:
@@ -260,6 +286,8 @@ def _trial(recent: pd.DataFrame, labelled: pd.DataFrame, trial: Release, running
         flagged = {"both": (old & new).sum(), "champion": (old & ~new).sum(), "canary": (new & ~old).sum()}
         either = sum(flagged.values())
         metrics += [
+            _gauge("trial_gated", "Whether the version on trial was better on newer labels, before its trial",
+                   {(): gated}),
             _gauge("trial_purchases", "Purchases that both versions scored", {(): len(both)}),
             _gauge("trial_failures", "Purchases that the version on trial failed to score",
                    {(): failed.sum()}),
@@ -319,6 +347,21 @@ def _gauge(name: str, description: str, values: Mapping[tuple, float], *labels: 
     return gauge
 
 
+def as_numbers(metrics: list[Metric]) -> dict[str, float | str | None]:
+    """One round as a flat list of names and values, for everyone who decides something."""
+    numbers = {}
+    for metric in metrics:
+        name = metric.name.removeprefix("chaoslab_")
+        for sample in metric.samples:
+            if name == "release":
+                canary = sample.labels["canary"]
+                numbers |= {"champion": sample.labels["champion"], "canary": None if canary == "none" else canary}
+            elif name not in NOT_STORED:
+                labels = ", ".join(value for value in sample.labels.values() if value)
+                numbers[f"{name}[{labels}]" if labels else name] = sample.value
+    return numbers
+
+
 class Results(Collector):
     """Hands Prometheus the latest round of measurements, and never a mix of two rounds."""
 
@@ -351,7 +394,10 @@ def step(labels: LabelCollector, clock: SimulatedClock, results: Results, due: f
     while moment and not labels.has(moment.labels):
         labels.collect()
     now, silent = (moment.now, moment.silent) if moment else (None, 0)
-    results.update(measure(labels.database, now, silent))
+    metrics = measure(labels.database, now, silent)
+    results.update(metrics)
+    if metrics and now and silent <= STALE_AFTER:
+        labels.database.save_round(now, as_numbers(metrics))
     return started + MEASURE_EVERY
 
 

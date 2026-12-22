@@ -341,3 +341,4 @@ def test_every_answer_belongs_to_the_release_under_which_it_was_stored(running, 
     """
     assert query(outside) == [(0,)]
     assert query("SELECT count(DISTINCT release_id) > 5 FROM predictions") == [(True,)]
+

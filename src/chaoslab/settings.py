@@ -19,4 +19,6 @@ FAULT_FILE = os.environ.get("FAULT_FILE", "experiments/active/fault.json")
 REPLAY_SPEED = float(os.environ.get("REPLAY_SPEED", "1440"))  # one simulated day per minute
 # Where Prometheus reads the metrics. Each container opens it to its own private network only.
 METRICS_HOST = os.environ.get("METRICS_HOST", "127.0.0.1")
-WORKER_METRICS_PORT, MONITOR_METRICS_PORT = 9100, 9101
+WORKER_METRICS_PORT, MONITOR_METRICS_PORT, RECOVERY_METRICS_PORT = 9100, 9101, 9102
+# Anything else than "on" means that a human has to act. So a spelling mistake does no harm.
+AUTOMATIC_RECOVERY = os.environ.get("AUTOMATIC_RECOVERY", "on") == "on"

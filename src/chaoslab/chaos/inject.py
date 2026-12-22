@@ -336,7 +336,7 @@ class Chaos:
     def _entries(self, active: Active) -> list[dict]:
         """What the log says about this fault."""
         lines = self.log.read_text().splitlines() if self.log.exists() else []
-        return [entry for entry in map(_parse, lines) if entry.get("id") == active.id]
+        return [entry for entry in map(parse, lines) if entry.get("id") == active.id]
 
     def _has(self, active: Active, *events: str) -> bool:
         return any(entry["event"] in events for entry in self._entries(active))
@@ -347,7 +347,7 @@ def _ahead(moment: Moment, speed: float, seconds: float) -> datetime:
     return moment.now + speed * timedelta(seconds=moment.silent + seconds)
 
 
-def _parse(line: str) -> dict:
+def parse(line: str) -> dict:
     try:
         return json.loads(line)
     except ValueError:  # cut off by a crash
