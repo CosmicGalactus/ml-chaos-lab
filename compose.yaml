@@ -13,13 +13,8 @@ x-app: &app
   image: ml-chaos-lab
   pull_policy: never   # built from this folder by the api service, never downloaded
   init: true
+  env_file: deploy/platform.env   # Kubernetes uses the same file
   environment:
-    KAFKA_SERVERS: redpanda:9092
-    REDIS_URL: redis://redis:6379/0
-    DATABASE_URL: postgresql://chaoslab:chaoslab@postgres:5432/chaoslab
-    CHAMPION_FILE: /model/champion.zip   # what a fresh platform starts with
-    DATA_DIR: /data
-    METRICS_HOST: 0.0.0.0   # inside the containers' private network, so not reachable from outside
     REPLAY_SPEED: ${REPLAY_SPEED:-1440}
   volumes:
     - ./models/serving:/model:ro
@@ -46,6 +41,7 @@ services:
     configs:
       - source: redpanda
         target: /etc/redpanda/.bootstrap.yaml
+    networks: {default: {ipv4_address: 172.30.0.11}}   # fixed, because Kubernetes finds it by address
     mem_limit: 768m
     healthcheck:
       test: ["CMD-SHELL", "rpk cluster health | grep -Eq 'Healthy:.+true'"]
@@ -59,6 +55,7 @@ services:
     command: ["redis-server", "--appendonly", "yes"]   # card history survives a restart
     ports: ["127.0.0.1:6379:6379"]
     volumes: ["redis:/data"]
+    networks: {default: {ipv4_address: 172.30.0.12}}
     mem_limit: 128m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -74,6 +71,7 @@ services:
       POSTGRES_PASSWORD: chaoslab
     ports: ["127.0.0.1:5432:5432"]
     volumes: ["postgres:/var/lib/postgresql"]
+    networks: {default: {ipv4_address: 172.30.0.13}}
     mem_limit: 384m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U chaoslab -h 127.0.0.1"]
@@ -148,6 +146,7 @@ services:
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/chaoslab.json
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}   # deploy/k3d.sh points it to Kubernetes
       # Do not contact grafana.com.
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
@@ -180,6 +179,12 @@ configs:
       write_caching_default: "false"
       enable_transactions: false
       storage_min_free_bytes: 1073741824
+
+networks:
+  default:
+    ipam:
+      config:   # everything without a fixed address gets one from the upper half
+        - {subnet: 172.30.0.0/24, ip_range: 172.30.0.128/25}
 
 volumes:
   redpanda:

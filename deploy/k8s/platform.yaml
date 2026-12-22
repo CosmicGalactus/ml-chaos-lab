@@ -1,0 +1,106 @@
+# Our three programs. A new version of the code is a rollout of these. A new model is not: that is a
+# row in the release log, so it needs no restart (see src/chaoslab/serving/releases.py).
+apiVersion: v1
+kind: Service
+metadata: {name: worker}
+spec: {clusterIP: None, selector: {app: worker}, ports: [{port: 9100}]}   # lists every copy for Prometheus
+---
+apiVersion: apps/v1
+kind: StatefulSet   # it stores nothing, but its fixed name gets it the same cards back after a restart
+metadata: {name: worker}
+spec:
+  replicas: 1   # up to 3, one per Kafka partition
+  serviceName: worker
+  podManagementPolicy: Parallel   # otherwise a failed rollout stays stuck, even after an undo
+  selector: {matchLabels: {app: worker}}
+  template:
+    metadata: {labels: {app: worker}}
+    spec:
+      terminationGracePeriodSeconds: 1   # stopping is no different from crashing
+      automountServiceAccountToken: false   # nothing here talks to Kubernetes
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: worker
+          command: [python, -m, chaoslab.serving.worker]
+          image: ml-chaos-lab:dev   # deploy/k3d.sh fills in the version
+          imagePullPolicy: Never   # loaded from this computer, never downloaded
+          envFrom: [{configMapRef: {name: platform}}]
+          resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 512Mi}}
+          startupProbe: {httpGet: {path: /metrics, port: 9100}, periodSeconds: 2, failureThreshold: 60}
+          livenessProbe: {httpGet: {path: /metrics, port: 9100}, timeoutSeconds: 5}   # fails if the worker hangs
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: model, mountPath: /model, readOnly: true}
+            - {name: data, mountPath: /data, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: model, hostPath: {path: /model, type: Directory}}   # see deploy/k3d.yaml
+        - {name: data, hostPath: {path: /data, type: Directory}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: monitor}
+spec: {selector: {app: monitor}, ports: [{port: 9101}]}
+---
+apiVersion: apps/v1
+kind: StatefulSet   # for its fixed name, like the worker
+metadata: {name: monitor}
+spec:
+  replicas: 1
+  serviceName: monitor
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: monitor}}
+  template:
+    metadata: {labels: {app: monitor}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      automountServiceAccountToken: false   # nothing here talks to Kubernetes
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: monitor
+          command: [python, -m, chaoslab.monitoring.monitor]
+          image: ml-chaos-lab:dev   # deploy/k3d.sh fills in the version
+          imagePullPolicy: Never   # loaded from this computer, never downloaded
+          envFrom: [{configMapRef: {name: platform}}]
+          resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 512Mi}}
+          startupProbe: {httpGet: {path: /metrics, port: 9101}, periodSeconds: 2, failureThreshold: 60}
+          # Fails when nothing was measured for a minute. It gets time to read labels after a long break.
+          livenessProbe: {httpGet: {path: /metrics, port: 9101}, timeoutSeconds: 5, periodSeconds: 30, failureThreshold: 10}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api}
+spec: {type: NodePort, selector: {app: api}, ports: [{port: 8000, nodePort: 30800}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  replicas: 1
+  strategy: {rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}   # the old one stays until the new one answers
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      automountServiceAccountToken: false   # nothing here talks to Kubernetes
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: api
+          image: ml-chaos-lab:dev   # deploy/k3d.sh fills in the version
+          imagePullPolicy: Never   # loaded from this computer, never downloaded
+          envFrom: [{configMapRef: {name: platform}}]
+          resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 512Mi}}
+          lifecycle: {preStop: {sleep: {seconds: 3}}}   # until no new requests are sent here
+          startupProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 2, failureThreshold: 90}
+          readinessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 5, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /metrics/, port: 8000}, timeoutSeconds: 5}   # not /health: a restart would not repair PostgreSQL
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]

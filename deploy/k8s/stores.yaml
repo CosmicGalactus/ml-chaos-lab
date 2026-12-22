@@ -1,0 +1,42 @@
+# Redpanda, Redis and PostgreSQL stay in Docker Compose, the way many companies keep their databases
+# outside the cluster. So there is one set of data and one release log, and deleting the cluster loses
+# nothing. These entries give the fixed addresses from compose.yaml their usual names.
+apiVersion: v1
+kind: Namespace
+metadata: {name: chaoslab}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redpanda}
+spec: {ports: [{name: kafka, port: 9092}, {name: metrics, port: 9644}]}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: {name: redpanda, labels: {kubernetes.io/service-name: redpanda}}
+addressType: IPv4
+ports: [{name: kafka, port: 9092}, {name: metrics, port: 9644}]
+endpoints: [{addresses: [172.30.0.11]}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis}
+spec: {ports: [{name: redis, port: 6379}]}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: {name: redis, labels: {kubernetes.io/service-name: redis}}
+addressType: IPv4
+ports: [{name: redis, port: 6379}]
+endpoints: [{addresses: [172.30.0.12]}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres}
+spec: {ports: [{name: postgres, port: 5432}]}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: {name: postgres, labels: {kubernetes.io/service-name: postgres}}
+addressType: IPv4
+ports: [{name: postgres, port: 5432}]
+endpoints: [{addresses: [172.30.0.13]}]
