@@ -19,10 +19,16 @@ SERVICES = ("worker", "monitor", "api", "redpanda")
 
 
 def ask(query: str) -> list:
-    # Looks back ten minutes, because some numbers rightly disappear when the stream ends.
-    query = f"last_over_time(({query.replace('$__rate_interval', '1m')})[10m:5s])"
     with urllib.request.urlopen(GRAFANA + urllib.parse.urlencode({"query": query})) as answer:
         return json.load(answer)["data"]["result"]
+
+
+def ever(query: str) -> str:
+    """Looks back ten minutes, because some numbers rightly disappear when the stream ends.
+
+    The comparison drops "not a number", which is no answer. No number here is ever below zero.
+    """
+    return f"last_over_time((({query.replace('$__rate_interval', '1m')}) >= 0)[10m:5s])"
 
 
 def main() -> None:
@@ -30,8 +36,12 @@ def main() -> None:
     parser.add_argument("--skip", action="append", default=[], help="leave out queries with this text")
     skip, failed = parser.parse_args().skip, 0
     panels = json.loads(DASHBOARD.read_text())["panels"]
-    queries = {(p["title"], t["expr"]) for p in panels for t in p.get("targets", [])}
-    queries |= {(f"Service {name}", f'up{{job="{name}"}} == 1') for name in SERVICES}
+    queries = {(p["title"], ever(t["expr"])) for p in panels for t in p.get("targets", [])}
+    # A service that keeps crashing is up for a moment after every start, so it must have been up
+    # every time Prometheus looked.
+    queries |= {
+        (f"Service {name}", f'min_over_time(up{{job="{name}"}}[30s]) == 1') for name in SERVICES
+    }
     for title, query in sorted(queries):
         if any(text in query for text in skip):
             continue
@@ -40,7 +50,7 @@ def main() -> None:
         except urllib.error.HTTPError as error:
             problem = f"refused: {error.read().decode()[:200]}"
         failed += bool(problem)
-        print(f"{'MISSING' if problem else 'ok':8} {title}: {query[:90]} {problem}")
+        print(f"{'MISSING' if problem else 'ok':8} {title}: {query[:100]} {problem}")
     sys.exit(f"{failed} queries without an answer" if failed else 0)
 
 

@@ -1,0 +1,21 @@
+# Once a week, GitHub proposes updates: one pull request per kind, which CI then tests.
+# After merging a new scikit-learn, LightGBM or numpy, train and export the model again. The image
+# has to use the versions that trained it.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule: {interval: weekly}
+    groups: {python: {patterns: ["*"]}}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
+    groups: {image: {patterns: ["*"]}}
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: {interval: weekly}
+    groups: {services: {patterns: ["*"]}}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    groups: {actions: {patterns: ["*"]}}
