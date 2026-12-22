@@ -58,7 +58,7 @@ You need Python 3.12 or newer. On a Mac, LightGBM also needs `brew install libom
    The newest 15% of the data now arrives as if it were happening live, one simulated day per
    minute. All 90 days, and the last labels a week later, take about 97 minutes. For a day every
    twelve seconds, put `REPLAY_SPEED=7200` in front of the second command. Faster also works, but
-   then the one-day numbers on the dashboard skip some purchases.
+   then, or if the computer is very busy, the one-day numbers on the dashboard skip some purchases.
 
 7. Open the dashboard at <http://localhost:3000>. The live PR-AUC appears after about eight
    simulated days, because each label arrives a week after its purchase. The (i) next to every
