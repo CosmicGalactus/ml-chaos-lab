@@ -365,19 +365,23 @@ def test_a_promoted_version_is_judged_at_once_on_what_it_scored_on_trial(databas
     assert published("live_pr_auc", model_version="1") is None
 
 
-def test_one_round_of_numbers_never_mixes_two_releases(database, trial, releases, monkeypatch):
+def test_one_round_of_numbers_never_mixes_two_releases(database, trial, releases, model, monkeypatch):
     fill_trial(database, 400, NOW - 3 * DAY, NOW, trial, labelled=False)
     labelled = database.labelled
 
-    def slowly(*args):
-        releases.rollback("2")  # someone rolls back in the middle of the round
+    def slowly(*args):  # in the middle of the round, another version goes on trial
+        releases.rollback("2")
+        releases.canary(model._replace(info={**model.info, "version": "3", "run_id": "c"}), 0.1)
         return labelled(*args)
 
-    monkeypatch.setattr(database, "labelled", slowly)
-    names = {metric.name for metric in measure(database, NOW)}
-    assert "chaoslab_trial_agreement" in names
-    monkeypatch.undo()
-    assert "chaoslab_trial_agreement" not in {metric.name for metric in measure(database, NOW)}
+    def compared():
+        [metric] = [m for m in measure(database, NOW) if m.name == "chaoslab_trial_purchases"]
+        return metric.samples[0].value
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "labelled", slowly)
+        assert compared() == 400
+    assert compared() == 0
 
 
 # ---- running -----------------------------------------------------------------------------------
