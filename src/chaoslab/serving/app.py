@@ -17,9 +17,11 @@ from pydantic import BaseModel
 from chaoslab import settings
 from chaoslab.features.card import OutOfOrderError
 from chaoslab.serving.card_store import CardStore, HistoryNotReadyError
-from chaoslab.serving.database import find_prediction
+from chaoslab.serving.releases import Release, connect, load_model, newest
+from chaoslab.serving.router import Router
 from chaoslab.serving.schema import Transaction
-from chaoslab.serving.scorer import Scorer
+
+LIMIT = "5s"  # for everything that one request asks PostgreSQL
 
 
 class Prediction(BaseModel):
@@ -29,13 +31,10 @@ class Prediction(BaseModel):
     model_version: str
 
 
-def create_app(
-    scorer: Scorer | None = None, cards: CardStore | None = None, database_url: str | None = None
-) -> FastAPI:
-    scorer = scorer or Scorer.load(settings.MODEL_DIR)
+def create_app(cards: CardStore | None = None, database_url: str | None = None) -> FastAPI:
     cards = cards or CardStore(settings.REDIS_URL)
     database_url = database_url or settings.DATABASE_URL
-    app = FastAPI(title="ML Chaos Lab fraud API")
+    app, router = FastAPI(title="ML Chaos Lab fraud API"), Router()
     app.mount("/metrics", make_asgi_app())  # lets Prometheus see whether the API is up
 
     @app.exception_handler(RequestValidationError)
@@ -46,26 +45,52 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict:
-        return {"status": "ok", "model": scorer.info["model"], "version": scorer.info["version"]}
+        try:
+            with connect(database_url, LIMIT) as connection:
+                release = _running(connection)
+        except psycopg.Error as error:
+            raise HTTPException(status_code=503, detail="PostgreSQL is unavailable") from error
+        return {"status": "ok", "champion": release.champion, "canary": release.canary}
 
     @app.post("/predict")
     def predict(transaction: Transaction) -> Prediction:
+        """Answers like the stream worker would, with the same release and the same split.
+
+        It asks PostgreSQL each time which release runs. An answer from memory could come from a
+        model that was rolled back a moment ago.
+        """
         txn = transaction.to_txn()
         try:
             history = cards.load([txn["card"]])
-            if not history.is_newer(txn):
+            with connect(database_url, LIMIT) as connection:
+                release = _running(connection)
                 # It may have come through the stream already. Then it is part of this history, and
                 # a second score would count it as its own past. The worker stores predictions
                 # before histories, so the first answer is certainly there.
-                stored = find_prediction(database_url, txn["txn_id"])
-                if stored:
-                    return Prediction(**stored)
-            features = history.features(txn)
+                stored = connection.execute(
+                    "SELECT score, alert, model_version FROM predictions WHERE txn_id = %s",
+                    [txn["txn_id"]],
+                ).fetchone()
+                if stored is None:
+                    [answer] = router.answer(
+                        release, lambda version: load_model(connection, version),
+                        [(txn["txn_id"], history.features(txn))],
+                    )
+                    stored = answer[:3]
         except OutOfOrderError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
-        except (HistoryNotReadyError, redis.RedisError, psycopg.Error) as error:
+        except (HistoryNotReadyError, redis.RedisError) as error:
             # A score without history would look normal and be wrong, so refuse instead.
             raise HTTPException(status_code=503, detail="Card history is unavailable") from error
-        return Prediction(txn_id=txn["txn_id"], **scorer.score([features])[0])
+        except psycopg.Error as error:
+            raise HTTPException(status_code=503, detail="PostgreSQL is unavailable") from error
+        return Prediction(txn_id=txn["txn_id"], **dict(zip(("score", "alert", "model_version"), stored)))
 
     return app
+
+
+def _running(connection: psycopg.Connection) -> Release:
+    release = newest(connection)
+    if release is None:
+        raise HTTPException(status_code=503, detail="No model has been released yet")
+    return release
