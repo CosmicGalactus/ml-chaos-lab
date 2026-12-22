@@ -3,9 +3,10 @@
 A fraud detection platform that gets broken on purpose, to measure how well it detects,
 diagnoses and repairs its own failures.
 
-**Status: week 5 of 10.** A live stream of transactions is scored continuously, a dashboard shows
+**Status: week 6 of 10.** A live stream of transactions is scored continuously, a dashboard shows
 whether the model still works, and one command replaces a bad model. It runs with Docker Compose or
-on a small Kubernetes cluster. There is no fault injection or AI investigator yet.
+on a small Kubernetes cluster. Three faults can be injected on purpose. The platform does not react
+to them by itself yet, and there is no AI investigator.
 
 ![The dashboard during a replay: live PR-AUC, drift and service health](docs/dashboard.png)
 
@@ -120,6 +121,24 @@ Deleting the cluster loses only the graphs. Always do that first, before you sto
 k3d cluster delete chaoslab
 ```
 
+### Break it on purpose
+
+While the platform runs, one command injects a fault:
+
+```bash
+python -m chaoslab.chaos.inject experiments/faults/data_drift.yaml
+```
+
+| Config file | What happens | What the right answer would be |
+|---|---|---|
+| `bad_model.yaml` | A model trained on shuffled labels goes on trial | Roll it back |
+| `broken_schema.yaml` | The amount is missing or has another name | Set the purchases aside, use simple rules |
+| `data_drift.yaml` | Amounts rise, and one kind of shop becomes popular | Train again |
+
+Each file sets the strength (`low`, `medium` or `high`), the start, the duration and a random seed. The
+command stays until the fault is over; `--stop` ends it earlier. It writes what it did to
+`experiments/log.jsonl`. That log holds the answers, so nobody who looks for the cause may read it.
+
 ## How it works
 
 ```
@@ -147,6 +166,7 @@ Kafka here means Redpanda, a lighter server that speaks the same protocol.
 | Serve | `serving/app.py` | Scores one purchase on request, or returns the answer it already got in the stream |
 | Score | `training/metrics.py` | PR-AUC, and recall within a daily alert budget |
 | Monitor | `monitoring/monitor.py`, `monitoring/drift.py` | Measures live accuracy and drift for Prometheus |
+| Break | `chaos/faults.py`, `chaos/inject.py` | Injects faults from config files |
 | Show | `deploy/` | Prometheus settings and the Grafana dashboard |
 
 ## Design decisions
@@ -367,6 +387,40 @@ Known limits:
   old version's answer.
 - If PostgreSQL's data is lost, so is the release log. Purchases read again from Kafka would then be
   answered by the exported champion.
+
+## Fault decisions
+
+- **Faults come from outside, like real ones.** The replay changes the purchases before it sends them.
+  A bad model takes the normal way of any release. The platform's own code has no fault mode.
+- **The same config gives the same experiment.** Whether a purchase is hit depends only on the seed and
+  its id, not on timing. The replay can crash in the middle, and a bad model is trained once and
+  then used again.
+- **The platform cannot peek.** Nothing about the fault appears in its logs, its database or the messages
+  in Kafka. Otherwise the AI investigator could look up the answer in week 8.
+- **One fault at a time**, because two would have two causes.
+- **An old fault cannot strike again.** After the data is erased, the same simulated days come again. So a
+  fault only counts for the stream it was made for.
+- **The strengths were measured, not guessed.** The model hardly notices mixed-up labels: with 75% of them
+  shuffled, PR-AUC only fell from 0.98 to 0.92. That is why "low" already means 90%.
+
+## Week 6 results
+
+All three faults ran in one replay of the real data, one simulated day in twelve seconds. Hours and days
+are simulated and count from the start of the fault.
+
+| Fault | First sign | What followed |
+|---|---|---|
+| Broken schema, medium: a quarter of all purchases for 2 days | Broken purchases after 3 hours | "Frauds caught" fell from at least 96% to 79% once the labels arrived. PR-AUC stayed above 0.91, because it only knows scored purchases |
+| Bad model, high: all labels shuffled, for 4 days | 3% agreement on alerts after 13 hours | Nothing else stood out within the 10% it answered |
+| Data drift, medium: amounts up by half, 20% moved to another category, for 4 days | Drift above 0.1 after 19 hours | Alerts rose from at most 23 to 69 a day. PR-AUC fell from 0.98 to 0.71 a week later |
+
+No fault moved the signals of another one, which is what the rules in week 7 and the investigator in week
+8 will need. This is one run with one seed each. The first signs are read off graphs with one point in
+ten simulated hours, so they are rough.
+
+**Exactly as planned:** a separate calculation from the config files alone predicted which of the 114,309
+purchases would be hit. All 10,916 were, and no other, although the replay was killed during the drift.
+All 872 purchases without an amount were set aside, and nothing else was.
 
 ## Week 5 results
 
