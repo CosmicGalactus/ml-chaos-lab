@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 export PROJECT=$PWD DATASET=${DATASET:-real} REPLAY_SPEED=${REPLAY_SPEED:-1440}
 export KUBECONFIG=$PWD/.k3d/kubeconfig   # its own file, so other clusters are never touched
 node=k3d-chaoslab-server-0 network=ml-chaos-lab_default
-programs="deployment/prometheus statefulset/worker statefulset/monitor deployment/api"
+programs="deployment/prometheus statefulset/worker statefulset/monitor deployment/recovery deployment/api"
 kube() { kubectl --context k3d-chaoslab --namespace chaoslab "$@"; }
 fail() { echo "FAILED: $1" >&2; exit 1; }
 
@@ -39,7 +39,7 @@ done
 # The databases stay in Compose. Our programs must not run twice.
 go_back="k3d cluster delete chaoslab; DATASET=$DATASET REPLAY_SPEED=$REPLAY_SPEED docker compose up -d"
 trap '[ $? = 0 ] || echo "If the platform stands still now: $go_back" >&2' EXIT
-docker compose stop api worker monitor prometheus
+docker compose stop api worker monitor recovery prometheus
 docker compose up -d --wait redpanda redis postgres
 mkdir -p .k3d
 if docker inspect $node > /dev/null 2>&1; then

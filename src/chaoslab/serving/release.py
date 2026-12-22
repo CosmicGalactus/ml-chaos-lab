@@ -72,10 +72,12 @@ def _follow(releases: Releases, release: Release, config: dict, client, champion
     withdrawn, history, champion = releases.withdrawn(), releases.history(), releases.model(release.champion)
     if champion.info["model"] != name:
         raise RefusedError(f"The platform runs {champion.info['model']}, but the config is for {name}")
-    if client.get_model_version(name, release.champion).run_id != champion.info["run_id"]:
-        raise RefusedError(f"MLflow knows another version {release.champion} than the one that runs here")
-    if _alias(client, name, "champion") != release.champion:
-        client.set_registered_model_alias(name, "champion", release.champion)
+    first = _starts_with(releases, history)
+    for version, info in ((release.champion, champion.info), *([(first["version"], first)] if first else [])):
+        if client.get_model_version(name, version).run_id != info["run_id"]:
+            raise RefusedError(f"MLflow knows another version {version} than the one that runs here")
+    if first and _alias(client, name, "champion") != first["version"]:
+        client.set_registered_model_alias(name, "champion", first["version"])
     if _alias(client, name, "candidate") in {release.champion, *withdrawn}:
         client.delete_registered_model_alias(name, "candidate")
     known = {str(v.version): v.tags for v in client.search_model_versions(f"name='{name}'")}
@@ -87,11 +89,23 @@ def _follow(releases: Releases, release: Release, config: dict, client, champion
             client.delete_model_version_tag(name, version, "rolled_back")
     # From MLflow, never from the platform. Opening a model can run code, and every fresh platform
     # starts with this file. So a model that someone planted in the database must not end up in it.
-    wanted = {key: champion.info[key] for key in ("model", "version", "run_id")}
+    if first is None:
+        return
+    wanted = {key: first[key] for key in ("model", "version", "run_id")}
     if not _holds(champion_file, {**wanted, "data": data_id(f"{config['processed_dir']}/cards.json")}):
         from chaoslab.serving.export import build
 
-        build(config, release.champion).write(champion_file)
+        build(config, first["version"]).write(champion_file)
+
+
+def _starts_with(releases: Releases, history: list[Release]) -> dict | None:
+    """The facts of the version with which a fresh platform starts: the last good champion that was not
+    retrained. A fresh platform begins on the first day of the stream, and a retrained one knows later days."""
+    withdrawn = releases.withdrawn(trials_count=False)
+    for version in dict.fromkeys(release.champion for release in reversed(history)):
+        if version not in withdrawn and "gate" not in (info := releases.info(version)):
+            return info
+    return None
 
 
 def _holds(path: str | Path, wanted: dict) -> bool:

@@ -5,7 +5,7 @@ import math
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 import pandas as pd
@@ -22,78 +22,8 @@ from chaoslab.serving.releases import (
     newest,
 )
 from chaoslab.serving.schema import Label
+from chaoslab.serving.tables import create_tables
 from chaoslab.stream import StalePositionError
-
-SCHEMA = """
--- Every version the platform ever ran, so that it can go back to one without MLflow.
-CREATE TABLE IF NOT EXISTS models (
-    version         text PRIMARY KEY,
-    info            jsonb NOT NULL,
-    reference       jsonb NOT NULL,
-    model           bytea NOT NULL,
-    stored_at       timestamptz NOT NULL DEFAULT now()
-);
-
--- What runs, and what ran before. The newest row counts, and rows are never changed.
-CREATE TABLE IF NOT EXISTS releases (
-    id              integer PRIMARY KEY,
-    action          text NOT NULL CHECK (action IN ('start', 'canary', 'promote', 'rollback')),
-    version         text NOT NULL,    -- no foreign key: a version can be refused before it arrives
-    champion        text NOT NULL REFERENCES models,
-    canary          text REFERENCES models CHECK (canary <> champion),
-    share           double precision NOT NULL CHECK (share BETWEEN 0 AND 0.5),
-    reason          text NOT NULL,
-    made_at         timestamptz NOT NULL DEFAULT clock_timestamp(),
-    CHECK (canary IS NOT NULL OR share = 0)
-);
-
-CREATE TABLE IF NOT EXISTS predictions (
-    txn_id          text PRIMARY KEY,
-    card            text NOT NULL,
-    event_time      timestamp NOT NULL,    -- simulated clock, so it has no time zone
-    features        jsonb NOT NULL,        -- what the model saw; the list varies by version
-    score           double precision NOT NULL CHECK (score BETWEEN 0 AND 1),
-    alert           boolean NOT NULL,
-    model_version   text NOT NULL,         -- whose answer counted
-    shadow_version  text,                  -- the other version, while one is on trial
-    shadow_score    double precision CHECK (shadow_score BETWEEN 0 AND 1),    -- empty: it failed
-    shadow_alert    boolean,
-    release_id      integer NOT NULL REFERENCES releases,
-    kafka_partition integer NOT NULL,
-    kafka_offset    bigint NOT NULL,
-    -- Real clock. Not now(), which is the start of the transaction and may be before the release.
-    scored_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
-    UNIQUE (kafka_partition, kafka_offset)    -- one message, at most one prediction
-);
-CREATE INDEX IF NOT EXISTS predictions_event_time ON predictions (event_time);
-CREATE INDEX IF NOT EXISTS predictions_release ON predictions (release_id);
-
--- No foreign key: a purchase that was set aside has no prediction, but it still gets its label.
-CREATE TABLE IF NOT EXISTS labels (
-    txn_id          text PRIMARY KEY,
-    is_fraud        boolean NOT NULL,
-    known_at        timestamp NOT NULL,    -- simulated clock
-    received_at     timestamptz NOT NULL DEFAULT now()    -- real clock
-);
-CREATE INDEX IF NOT EXISTS labels_known_at ON labels (known_at);
-
--- How far the labels have been read. Kept here so that it is saved, or lost, together with them.
-CREATE TABLE IF NOT EXISTS label_positions (
-    kafka_partition integer PRIMARY KEY,
-    kafka_offset    bigint NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rejected_events (
-    kafka_partition integer NOT NULL,
-    kafka_offset    bigint NOT NULL,
-    reason          text NOT NULL CHECK (reason IN ('invalid', 'out_of_order')),
-    detail          text NOT NULL,
-    payload         bytea NOT NULL,    -- raw bytes, because a broken event may not be text
-    rejected_at     timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (kafka_partition, kafka_offset)
-);
-"""
-
 
 # Who answered a purchase and how, for everything that measures the models.
 ANSWER = [
@@ -123,16 +53,17 @@ class Rejection(NamedTuple):
     reason: str
     detail: str
     payload: bytes
+    sent_at: datetime | None = None
+    txn_id: str | None = None
+    alert: bool | None = None
+    rule: str | None = None
 
 
 class Database:
     def __init__(self, url: str, limit: str = WORKER_LIMIT) -> None:
         self._connection = connect(url, limit)
         self._connection.autocommit = True
-        with self._connection.transaction():
-            # Several programs may start at once, and creating the same table twice fails.
-            self._connection.execute("SELECT pg_advisory_xact_lock(1)")
-            self._connection.execute(SCHEMA)
+        create_tables(self._connection)
 
     @contextmanager
     def batch(self) -> Iterator[Release]:
@@ -162,6 +93,16 @@ class Database:
     def releases(self) -> list[Release]:
         return history(self._connection)
 
+    def emergency(self) -> bool:
+        """Whether simple rules shall answer the purchases that no model can score.
+
+        The open incident is the switch, so there is nothing else to keep in step with it.
+        """
+        return self._connection.execute(
+            "SELECT EXISTS (SELECT FROM incidents WHERE action = 'use simple rules'"
+            " AND acted_at IS NOT NULL AND closed_at IS NULL)"
+        ).fetchone()[0]
+
     def find(self, txn_ids: list[str]) -> dict[str, tuple[int, int]]:
         """Which of these are already stored, and which (partition, offset) each came from."""
         rows = self._connection.execute(
@@ -169,6 +110,18 @@ class Database:
             [txn_ids],
         )
         return {txn_id: (partition, offset) for txn_id, partition, offset in rows}
+
+    def alerts(self, cards: list[str], after: datetime, until: datetime) -> dict[str, list[datetime]]:
+        """When a model raised an alert on these cards."""
+        rows = self._connection.execute(
+            "SELECT card, event_time FROM predictions"
+            " WHERE alert AND card = ANY(%s) AND event_time >= %s AND event_time <= %s",
+            [cards, after, until],
+        )
+        found = {}
+        for card, at in rows:
+            found.setdefault(card, []).append(at)
+        return found
 
     def save(self, predictions: list[Prediction], rejections: list[Rejection]) -> None:
         """Store a batch: all of it or nothing. Rows that already exist stay as they are."""
@@ -181,7 +134,7 @@ class Database:
             )
             cursor.executemany(
                 f"INSERT INTO rejected_events ({', '.join(Rejection._fields)})"
-                " VALUES (%s, %s, %s, %s, %s)"
+                f" VALUES ({', '.join(['%s'] * len(Rejection._fields))})"
                 " ON CONFLICT (kafka_partition, kafka_offset) DO NOTHING",
                 rejections,
             )
@@ -239,17 +192,32 @@ class Database:
         return row and row[0]
 
     def scored(self, after: datetime, until: datetime) -> pd.DataFrame:
-        """What the model saw and answered in a stretch of simulated time, one column per input.
+        """What the model saw and answered in a stretch of simulated time, one column per input."""
+        plain = ["event_time", *ANSWER]
+        return self._with_inputs(
+            plain, f"SELECT {', '.join(plain)}, features FROM predictions"
+            " WHERE event_time > %s AND event_time <= %s", [after, until],
+        )
 
-        It is read in pieces. A whole week as Python objects would take four times the memory.
-        """
-        plain, pieces = ["event_time", *ANSWER], []
+    def labelled_purchases(self) -> pd.DataFrame:
+        """Everything that a model could learn from so far, in order of time."""
+        found = self._with_inputs(
+            ["ts", "card", "is_fraud"], "SELECT event_time, card, is_fraud::integer, features"
+            " FROM predictions JOIN labels USING (txn_id) ORDER BY event_time, txn_id", [],
+        )
+        return found.astype({name: float for name in FEATURES if name != "category"})
+
+    def labelled_frauds(self, after: datetime) -> int:
+        """Among the purchases after this moment that a model has scored."""
+        query = "SELECT count(*) FROM predictions JOIN labels USING (txn_id) WHERE is_fraud AND event_time > %s"
+        return self._connection.execute(query, [after]).fetchone()[0]
+
+    def _with_inputs(self, plain: list[str], query: str, values: list) -> pd.DataFrame:
+        """The last column of the query holds the inputs. It is read in pieces, because a whole week as
+        Python objects would take four times the memory."""
+        pieces = []
         with self._connection.cursor() as cursor:
-            rows = cursor.stream(
-                f"SELECT {', '.join(plain)}, features FROM predictions"
-                " WHERE event_time > %s AND event_time <= %s",
-                [after, until], size=1_000,
-            )
+            rows = cursor.stream(query, values, size=1_000)
             for piece in itertools.batched(rows, 10_000):
                 inputs = pd.DataFrame([row[-1] for row in piece], columns=FEATURES)
                 answers = pd.DataFrame([row[:-1] for row in piece], columns=plain)
@@ -259,12 +227,40 @@ class Database:
         return pd.concat(pieces, ignore_index=True)
 
     def labelled(self, after: datetime, until: datetime) -> pd.DataFrame:
-        """Purchases whose label became known in that time, whether they were scored or not."""
+        """Purchases whose label became known in that time, whether they were scored or not.
+
+        `rule_alert` is the answer of the simple rules, if a purchase was set aside and they had one.
+        """
         return self._table(
-            f"SELECT is_fraud, known_at, event_time, {', '.join(ANSWER)}"
-            " FROM labels LEFT JOIN predictions USING (txn_id)"
+            f"SELECT labels.is_fraud, known_at, event_time, {', '.join(ANSWER)}, rule_alert"
+            " FROM labels LEFT JOIN predictions USING (txn_id) LEFT JOIN ("
+            "   SELECT txn_id, bool_or(alert) AS rule_alert FROM rejected_events"
+            "   WHERE alert IS NOT NULL GROUP BY txn_id) AS rules USING (txn_id)"
             " WHERE known_at > %s AND known_at <= %s",
             [after, until],
+        )
+
+    def processed(self, now: datetime, window: timedelta) -> tuple[datetime | None, dict[str, int]]:
+        """The newest purchase that a worker has handled, and who answered the messages just before it.
+
+        The window ends there and not at the clock. Otherwise, a worker that is behind would look like
+        a time without broken purchases.
+        """
+        newest, *counts = self._connection.execute(
+            "WITH newest AS (SELECT greatest("
+            "  (SELECT max(event_time) FROM predictions WHERE event_time <= %(now)s),"
+            "  (SELECT max(sent_at) FROM rejected_events WHERE sent_at <= %(now)s)) AS at),"
+            " broken AS (SELECT alert FROM rejected_events, newest"
+            "  WHERE reason = 'invalid' AND sent_at > at - %(window)s AND sent_at <= at)"
+            " SELECT at, (SELECT count(*) FROM predictions WHERE event_time > at - %(window)s AND event_time <= at),"
+            " (SELECT count(alert) FROM broken), (SELECT count(*) - count(alert) FROM broken)"
+            " FROM newest", {"now": now, "window": window},
+        ).fetchone()
+        return newest, dict(zip(("a model", "simple rules", "nobody"), counts, strict=True))
+
+    def save_round(self, at: datetime, numbers: dict) -> None:
+        self._connection.execute(
+            "INSERT INTO measurements (at, numbers) VALUES (%s, %s)", [at, Jsonb(numbers)]
         )
 
     def count_unlabelled(

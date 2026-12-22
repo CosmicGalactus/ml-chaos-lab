@@ -1,0 +1,5 @@
+type: data_drift
+severity: medium
+start_day: 24
+duration_days: 25
+seed: 1

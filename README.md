@@ -3,12 +3,12 @@
 A fraud detection platform that gets broken on purpose, to measure how well it detects,
 diagnoses and repairs its own failures.
 
-**Status: week 6 of 10.** A live stream of transactions is scored continuously, a dashboard shows
-whether the model still works, and one command replaces a bad model. It runs with Docker Compose or
-on a small Kubernetes cluster. Three faults can be injected on purpose. The platform does not react
-to them by itself yet, and there is no AI investigator.
+**Status: week 7 of 10.** A live stream of transactions is scored continuously, and a dashboard shows
+whether the model still works. It runs with Docker Compose or on a small Kubernetes cluster. Three
+faults can be injected on purpose, and the platform recovers from each of them without help. Simple
+rules find the cause so far. Next week, an AI investigator will compete with them.
 
-![The dashboard during a replay: live PR-AUC, drift and service health](docs/dashboard.png)
+![The dashboard after a drift: the incident, and the number of alerts before and after the new model](docs/dashboard.png)
 
 The data is **simulated**: the Sparkov credit card dataset, not real bank transactions.
 
@@ -87,15 +87,16 @@ You need Python 3.12 or newer and Docker 28 or newer. On a Mac, LightGBM also ne
    python -m chaoslab.serving.release canary
    ```
 
-   The second command prints the number of the new version. Put it in place of `N` here. This stops the
-   new version, and the one before it answers alone again:
+   `--shuffle-labels` makes a useless model on purpose. After one or two simulated days, the platform
+   notices that and removes it by itself. Without `--shuffle-labels`, you get a normal model, and
+   `release promote N` makes it the champion. The second command prints the number to put in place of
+   `N`. To stop a version yourself, whatever it is doing:
 
    ```bash
    python -m chaoslab.serving.release rollback N
    ```
 
-   `--shuffle-labels` makes a useless model on purpose. Without it, you get a normal one, and
-   `release promote N` makes it the champion. `release status` shows what runs and what ran before.
+   `release status` shows what runs and what ran before.
 
 9. Stop it with `docker compose down`. The next start continues where it stopped. After a restart of the
    computer, everything comes back by itself except the replay. `docker compose start replay` lets it go on.
@@ -133,25 +134,55 @@ Deleting the cluster loses only the graphs. Always do that first, before you sto
 k3d cluster delete chaoslab
 ```
 
-### Break it on purpose
+### Break it on purpose, and watch it recover
 
-While the platform runs, one command injects a fault. Type it in the folder from which you started the
-platform:
+1. Open a second terminal, and leave this running there. It trains a new model whenever the platform
+   asks for one:
+
+   ```bash
+   python -m chaoslab.training.retrain --watch
+   ```
+
+2. While the platform runs, one command injects a fault. Type it in the folder from which you started the
+   platform:
+
+   ```bash
+   python -m chaoslab.chaos.inject experiments/faults/broken_schema.yaml --now
+   ```
+
+   | Config file | What happens | What the platform does |
+   |---|---|---|
+   | `bad_model.yaml` | A model trained on shuffled labels goes on trial | Rolls it back |
+   | `broken_schema.yaml` | The amount is missing or has another name | Sets the purchases aside, and answers them with simple rules |
+   | `data_drift.yaml` | Amounts rise, and one kind of shop becomes popular, for 4 days | Wants to train again, but it is over before there are labels. So nothing changes |
+   | `long_drift.yaml` | The same for 30 days | Trains, tests and releases a new model about two weeks later |
+
+3. See what it noticed, what it did and whether that helped. The dashboard shows the same:
+
+   ```bash
+   python -m chaoslab.recovery.incidents
+   ```
+
+4. Compare that with the truth, which only the injector knows:
+
+   ```bash
+   python -m chaoslab.chaos.results
+   ```
+
+If an incident says "needs a human", the platform has found no remedy, or its remedy did not help. Then you
+can roll back a version as in step 8 above, or tell it what to do:
 
 ```bash
-python -m chaoslab.chaos.inject experiments/faults/data_drift.yaml --now
+python -m chaoslab.recovery.incidents decide 3 "use simple rules"
 ```
 
-| Config file | What happens | What the right answer would be |
-|---|---|---|
-| `bad_model.yaml` | A model trained on shuffled labels goes on trial | Roll it back |
-| `broken_schema.yaml` | The amount is missing or has another name | Set the purchases aside, use simple rules |
-| `data_drift.yaml` | Amounts rise, and one kind of shop becomes popular | Train again |
+To see what happens without help, set `AUTOMATIC_RECOVERY=off` in `deploy/platform.env` and start the
+platform. It then only writes down what is wrong.
 
-Each file sets the strength (`low`, `medium` or `high`), the start, the duration and a random seed. The
-command stays until the fault is over, and then counts how many of the planned purchases really arrived
-changed, or how many the bad model scored. If you close it, `--continue` goes on and `--stop` ends the
-fault.
+Each config file sets the strength (`low`, `medium` or `high`), the start, the duration and a random seed.
+The command stays until the fault is over, and then counts how many of the planned purchases really
+arrived changed, or how many the bad model scored. If you close it, `--continue` goes on and `--stop`
+ends the fault.
 
 For an experiment that can be repeated exactly, erase the old data (`docker compose down -v`), start the
 platform and leave out `--now`. The fault then begins on the day in the file, whenever you typed the
@@ -159,6 +190,9 @@ command.
 
 It writes what it did to `experiments/log.jsonl`. That log holds the answers, and so do MLflow and
 `experiments/active/fault.json`. So nobody who looks for the cause may read them.
+
+The retraining can also run in [Prefect](https://www.prefect.io), which tries failed steps again and keeps a
+history of all runs. `flows/retrain.py` says how.
 
 ## How it works
 
@@ -168,6 +202,10 @@ replay -- purchases -------------> Kafka -> worker -> PostgreSQL -> monitor -> P
 
 release command -> PostgreSQL (release log and models) -> worker and API
 worker <-> Redis (card history) -> API (only reads)
+
+monitor -> PostgreSQL (its numbers) -> recovery -> release log: roll back
+                                                -> worker: use the simple rules
+                                                -> training on this computer -> gate -> release log
 ```
 
 Kafka here means Redpanda, a lighter server that speaks the same protocol.
@@ -188,7 +226,12 @@ Kafka here means Redpanda, a lighter server that speaks the same protocol.
 | Serve | `serving/app.py` | Scores one purchase on request, or returns the answer it already got in the stream |
 | Score | `training/metrics.py` | PR-AUC, and recall within a daily alert budget |
 | Monitor | `monitoring/monitor.py`, `monitoring/drift.py` | Measures live accuracy and drift for Prometheus |
+| Decide | `recovery/rules.py`, `recovery/policy.py` | Finds the cause of an alarm, and says what may be done without asking |
+| Recover | `recovery/recover.py`, `recovery/incidents.py` | Opens an incident, acts, checks whether it helped, and closes it |
+| Bridge | `serving/fallback.py` | Simple rules for purchases that no model can score |
+| Retrain | `training/retrain.py`, `training/gate.py`, `flows/retrain.py` | Learns from the newest labels, and tests the new model against the champion |
 | Break | `chaos/faults.py`, `chaos/inject.py`, `chaos/verify.py` | Injects faults from config files, and checks that they arrived |
+| Compare | `chaos/results.py` | Compares what the platform found with what was injected |
 | Run and show | `deploy/` | Kubernetes files and their start script, a drill, Prometheus settings, the Grafana dashboard |
 
 ## Design decisions
@@ -199,8 +242,8 @@ Kafka here means Redpanda, a lighter server that speaks the same protocol.
 - **Validation chooses, test reports.** The model and threshold are picked on validation data,
   so only the test block gives an honest score.
 - **No accuracy score.** Fraud is rare, so predicting "never fraud" would look excellent.
-- **A new model never replaces the champion by itself.** It waits as `candidate`. The
-  promotion gate comes in week 7.
+- **Training alone never replaces the champion.** A new model waits as `candidate`. Only after drift may a
+  retrained one take over by itself, and only if it passes the gate (see "Recovery decisions").
 
 ## Week 1 results
 
@@ -414,7 +457,7 @@ Known limits:
   of data and one release log, so a version that was rolled back cannot return by switching between
   them. The cluster itself holds nothing worth keeping, except the graphs in Prometheus.
 - **A hanging program is restarted.** Compose only restarts programs that stop. Kubernetes also asks the
-  worker and the monitor for their metrics, which fail when the main loop has stood still for a minute.
+  worker, the monitor and the recovery program for their metrics, which fail when the main loop has stood still for a minute.
   For the worker, that makes about 90 seconds until the restart (calculated, not measured).
 - **The worker is a StatefulSet, although it stores nothing.** Its name stays the same, so Kafka gives a
   restarted worker its cards back at once. A Deployment would give it a new name each time, and Kafka
@@ -423,6 +466,71 @@ Known limits:
   programs stop on purpose when something fails, so the limit is two seconds here.
 - **Pods have few rights:** a normal user, a read-only file system and no access to Kubernetes itself.
   The node is a privileged container, because Kubernetes inside Docker needs that.
+
+## Recovery decisions
+
+- **Four steps, kept apart.** An alarm says that a number is outside its limits. The diagnosis names the
+  cause and an action. The policy says whether that may be done without asking. The check looks whether it
+  helped. In week 8, an AI replaces the second step and nothing else, so both can be compared on the same
+  incidents.
+- **The limits were measured before the rules were written**, on days without a fault and on faults with the
+  seeds 1 and 2. The seeds 3 to 5 stay untouched for the final experiments.
+
+  | Alarm | Limit | Without a fault | Under a fault |
+  |---|---|---|---|
+  | Purchases are broken | 2% of the last 12 hours, and at least 10 | 0 | 5% or more |
+  | The version on trial looks bad | Agreement on alerts below 30% after 30 flagged purchases, below 55% after 60. Or it fails to score, or is worse by 0.05 once there are labels | never below 37% / 57% | useless model: never above 23% / 15% |
+  | The inputs have moved | PSI above 0.06 for amount, category, distance, or amount against the card's average | up to 0.03 | above 0.08 after a day, even if weak |
+  | Frauds are missed | The champion catches 10 points less than in its test | up to 8 points | calls a human, because the cause is unknown |
+
+  None of them reacts to more purchases alone.
+- **One action for each incident, then patience.** An incident stays open until its alarm has been silent for
+  a whole simulated day. Only then can the same alarm lead to another action. Another bad version is another
+  incident, so it is stopped at once.
+- **It checks, and it takes no credit for luck.** After a rollback, the version must be gone, and the
+  rollback must be its own. A new model that raises more than four times as many alerts as in its test is taken back
+  (healthy days reach three times). If a remedy does not help in time, or stops helping, a human is called.
+- **The policy trusts nobody.** An action must fit the cause, and the numbers given as evidence must really
+  have been measured. Only a version on trial may be rolled back without asking, never a champion that the
+  platform did not put there itself.
+- **A missing number is not good news.** It opens no incident, but it also closes none and switches nothing
+  off.
+- **The open incident is the switch for the simple rules.** The worker looks for it in the transaction in
+  which it stores its answers. So there is no second switch that could say something else.
+- **The simple rules are an emergency, not a model.** One flags every card that had an alert in the last
+  day, because fraud comes in bursts. The other flags the kinds of shops and hours with the most fraud in
+  the training data. The purchases stay set aside, so that someone can still repair them.
+- **Often the right answer to drift is to wait.** Labels take a week. If the inputs are normal again before
+  that, nothing is trained. The decision is written down at once, the action comes later.
+- **The gate asks for proof.** The new model learns from the purchases up to the 30th fraud after the alarm, and
+  both models are judged on the 50 frauds after those, which neither has seen. The new one must be better by
+  0.02 (PR-AUC), and in 95% of 300 random draws of the cards, so that one lucky burst does not count. It must
+  also score 100 purchases within 50 ms.
+- **Why 0.02?** On healthy days, where nothing can be gained, the best of 7 retrained models was better by
+  0.004. Under drift, the worst of 12 was better by 0.049.
+- **Its alert limit counts only false alerts.** With a budget for all alerts, a wave of frauds during the
+  test used it up, and the limit ended so high that only 22% of later frauds were caught.
+- **A new model brings its own picture of normal.** Otherwise the drift alarm would never stop. When a long
+  drift ends, the old kind of purchase is what looks strange, and a new incident begins.
+- **A retrained model never becomes the one that a fresh platform starts with.** That one begins on the first
+  day of the stream, so it would know the future.
+- **Everything can be repeated.** What was decided is stored before it is done, and each action can run twice
+  without harm. So the recovery program and the training can be killed at any moment.
+- **Training runs outside of the platform,** because it needs MLflow and all the old purchases. The recovery
+  program needs PostgreSQL and nothing else: no files, and no rights in Kubernetes.
+
+Known limits:
+
+- The simple rules look better here than they would at a bank, which blocks a card after the first alert.
+  Then the first rule would find less.
+- A version that is only slightly worse is found late or not at all. With 90% of its labels shuffled, it was
+  found in 95% of the cases, after two and a half days.
+- After a long drift, the retrained model stays, although the old champion would be better again. In the run
+  below, it caught 88 to 90% of the frauds from then on, and the old one would have caught 96 to 99%. The next
+  retraining does not help: the gate compares how well two models rank the purchases, and there they are
+  almost equal. The difference comes from the alert limit.
+- Two faults at the same time were only tried with made-up numbers, not on the running platform.
+- "Call a human" is a line in the log and a red number on the dashboard. Nobody's phone rings.
 
 ## Fault decisions
 
@@ -449,6 +557,54 @@ Known limits:
   fault only counts for the stream it was made for, and a command that still waits for it gives up.
 - **The strengths were measured, not guessed.** The model hardly notices mixed-up labels: with 75% of them
   shuffled, PR-AUC only fell from 0.98 to 0.92. That is why "low" already means 90%.
+
+## Week 7 results
+
+All three faults recovered without help. Four of them ran one after the other in one replay of the real data
+at normal speed. Hours and days are simulated, and count from the start of the fault.
+
+| Fault | Noticed after | What the platform did | What came of it |
+|---|---|---|---|
+| Broken schema, medium: some purchases without an amount, for 2 days | 3 h | Let simple rules answer from then on | 1,066 of 1,160 broken purchases got an answer. The other 94 came before the alarm. 6 of the 8 frauds among them raised an alert, with 27 alerts in total |
+| Bad model, high: all labels shuffled, planned for 4 days | 20 h | Rolled it back in the same moment | It answered 224 purchases, instead of about 1,050 in four days |
+| Drift, medium, for 4 days | 10 h | Decided to train again, and waited for labels | It was over before they came. Nothing was trained or released |
+| Drift, medium, for 25 days | 10 h | Released a new model after 16 days | Alerts fell from 53 to 14 a day. On the purchases after the release, the PR-AUC is 0.88 instead of 0.67 |
+
+For the PR-AUC, both models scored the same purchases. The rules named the right cause each time, within 10
+milliseconds. The end of the long drift opened a fifth incident. This time the gate refused the new model,
+because it was only better by 0.008, and the number of alerts was normal. So nothing was changed.
+
+**No false alarm.** In a replay without any fault, the rules judged all 1,079 rounds, one every two hours for
+90 days, and raised no alarm. With 95% confidence, that means fewer than one a month. In 284 simulated trials of
+healthy versions, none was rolled back.
+
+**A new model repairs only a part.** Offline, the same code retrained after 12 simulated drifts, and all 12 new
+models passed the gate. These are averages over the two weeks after the release, which came 11 to 15 days
+after the alarm:
+
+| Drift | PR-AUC, old and new model | Alerts a day | Frauds caught |
+|---|---|---|---|
+| Low | 0.85 → 0.89 | 34 → 23 | 93% → 92% |
+| Medium | 0.64 → 0.80 | 59 → 20 | 89% → 84% |
+| High | 0.41 → 0.68 | 111 → 20 | 87% → 74% |
+| None, for comparison | 0.97 | 17 | 97% |
+
+So the alerts are back to a number that a team can handle, but fewer frauds are caught than before the drift.
+The new model has seen only 30 frauds of the new kind. One that had learned from a whole history with the same
+drift would reach 0.91 to 0.95. On healthy days, all 7 retrained models were refused, as they should be.
+
+**What two reviews found before this was finished.** All tests were green, and the first review still found
+more than 20 problems. The second one looked only at the fixes, and found ten more. Most of them were about
+programs that stop, or people who step in, at the wrong moment. Three examples, all fixed:
+
+- If the training was stopped just after its release, nobody ever checked the new model. Its own picture of
+  normal had silenced the alarm, so the incident closed as "over by itself".
+- One purchase with a date in the future silenced the alarm for broken purchases for good.
+- The practice run on GitHub could never have passed: it waited for predictions of purchases that the injected
+  fault had made impossible to score.
+
+**To repeat it,** start an empty platform and the training program, and inject the four files in
+`experiments/week-7` one after the other. That takes about an hour.
 
 ## Week 6 results
 

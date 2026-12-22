@@ -1,4 +1,4 @@
-# Our three programs. A new version of the code is a rollout of these. A new model is not: that is a
+# Our four programs. A new version of the code is a rollout of these. A new model is not: that is a
 # row in the release log, so it needs no restart (see src/chaoslab/serving/releases.py).
 apiVersion: v1
 kind: Service
@@ -71,6 +71,39 @@ spec:
           startupProbe: {httpGet: {path: /metrics, port: 9101}, initialDelaySeconds: 10, periodSeconds: 2, failureThreshold: 60}
           # Fails when nothing was measured for a minute. It gets time to read labels after a long break.
           livenessProbe: {httpGet: {path: /metrics, port: 9101}, timeoutSeconds: 5, periodSeconds: 30, failureThreshold: 10}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: recovery}
+spec: {publishNotReadyAddresses: true, selector: {app: recovery}, ports: [{port: 9102}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: recovery}
+spec:
+  replicas: 1   # two at once would do no harm, but one is enough
+  selector: {matchLabels: {app: recovery}}
+  template:
+    metadata: {labels: {app: recovery}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      # It repairs through the release log in PostgreSQL. So it needs no rights in Kubernetes, and an AI
+      # that makes the diagnosis one day will not have any either.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: recovery
+          command: [python, -m, chaoslab.recovery.recover]
+          image: ml-chaos-lab:dev   # deploy/k3d.sh fills in the version
+          imagePullPolicy: Never   # loaded from this computer, never downloaded
+          envFrom: [{configMapRef: {name: platform}}]
+          resources: {requests: {cpu: 20m, memory: 48Mi}, limits: {memory: 128Mi}}
+          startupProbe: {httpGet: {path: /metrics, port: 9102}, initialDelaySeconds: 3, periodSeconds: 2, failureThreshold: 60}
+          livenessProbe: {httpGet: {path: /metrics, port: 9102}, timeoutSeconds: 5}   # fails if it hangs
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts: [{name: tmp, mountPath: /tmp}]
       volumes: [{name: tmp, emptyDir: {}}]

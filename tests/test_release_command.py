@@ -68,6 +68,37 @@ def test_a_promotion_moves_the_alias_and_the_file_for_a_fresh_start(
     assert Bundle.read(champion_file).version == "1"
 
 
+@pytest.mark.parametrize("withdrawn_first", [False, True])
+def test_a_fresh_platform_starts_with_the_last_good_version_that_does_not_know_the_future(
+    worker, releases, bundle, lab, registry, champion_file, withdrawn_first
+):
+    """A version that was retrained on the stream runs when a normal one turns out to be bad. The alias and the
+    file must not stay with the bad one."""
+    retrained = as_version(bundle, "3", gate={"passed": True}, run_id=registry.get_model_version("fraud-unit", "3").run_id)
+
+    def release(version):
+        if version == "3":
+            releases.canary(retrained, 0.5)
+        else:
+            command.canary(releases, lab, 0.5, version)
+        worker.process([event(release.offset)])
+        release.offset += 1
+        releases.promote(version)
+        command.update_registry(releases, lab, champion_file)
+
+    release.offset = 0
+    for version in ("2", "3") if withdrawn_first else ("3", "2"):
+        release(version)
+    assert aliases(registry)["champion"] == "2" and Bundle.read(champion_file).version == "2"
+    releases.rollback("2", "it is bad")
+    command.update_registry(releases, lab, champion_file)
+    assert releases.newest().champion == "3"
+    assert aliases(registry)["champion"] == "1" and Bundle.read(champion_file).version == "1"
+    command.canary(releases, lab, 0.1, "2")  # being tried again does not make up for it
+    command.update_registry(releases, lab, champion_file)
+    assert aliases(registry)["champion"] == "1"
+
+
 def test_this_computer_never_takes_a_model_from_the_platform(
     worker, database, releases, lab, champion_file
 ):

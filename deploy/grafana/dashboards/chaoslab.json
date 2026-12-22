@@ -20,6 +20,18 @@
     "expr": "changes(max(chaoslab_release)[10s:5s]) > 0",
     "step": "5s",
     "titleFormat": "Release"
+   },
+   {
+    "name": "Incidents",
+    "enable": true,
+    "datasource": {
+     "type": "prometheus",
+     "uid": "prometheus"
+    },
+    "iconColor": "#dc3c3d",
+    "expr": "changes(max(chaoslab_incident or chaoslab_open_incidents)[10s:5s]) > 0",
+    "step": "5s",
+    "titleFormat": "Incident"
    }
   ]
  },
@@ -419,7 +431,7 @@
   {
    "id": 8,
    "type": "row",
-   "title": "Is the champion still good?",
+   "title": "Has anything gone wrong, and what was done about it?",
    "collapsed": false,
    "gridPos": {
     "x": 0,
@@ -431,12 +443,477 @@
   },
   {
    "id": 9,
+   "type": "stat",
+   "title": "Incidents",
+   "description": "An incident is open until its alarm has been silent for a whole simulated day. Those that need a human are waiting for you: the platform has found no remedy, or its remedy did not help.",
+   "gridPos": {
+    "x": 0,
+    "y": 5,
+    "w": 3,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "chaoslab_open_incidents",
+     "legendFormat": "Still open",
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "count(chaoslab_incident{state=\"needs a human\"}) or 0 * sum(chaoslab_open_incidents)",
+     "legendFormat": "Need a human",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "no data",
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       }
+      ]
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "B"
+      },
+      "properties": [
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "text",
+           "value": null
+          },
+          {
+           "color": "#dc3c3d",
+           "value": 1
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value_and_name",
+    "orientation": "horizontal",
+    "justifyMode": "auto",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    }
+   }
+  },
+  {
+   "id": 10,
+   "type": "table",
+   "title": "What happened",
+   "description": "Every incident since the platform started, the newest first. The times are simulated. More about each one: python -m chaoslab.recovery.incidents",
+   "gridPos": {
+    "x": 3,
+    "y": 5,
+    "w": 11,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "chaoslab_incident",
+     "legendFormat": "__auto",
+     "instant": true,
+     "range": false,
+     "format": "table"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "",
+     "custom": {
+      "align": "left",
+      "filterable": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "No."
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 45
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Opened"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 130
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Cause"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 110
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Action"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 120
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "State"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 175
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Version"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 60
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm",
+    "sortBy": [
+     {
+      "displayName": "No.",
+      "desc": true
+     }
+    ]
+   },
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true,
+       "__name__": true,
+       "instance": true,
+       "job": true
+      },
+      "indexByName": {
+       "Value": 0,
+       "opened": 1,
+       "cause": 2,
+       "action": 3,
+       "state": 4,
+       "subject": 5,
+       "alarm": 6
+      },
+      "renameByName": {
+       "Value": "No.",
+       "opened": "Opened",
+       "alarm": "Alarm",
+       "subject": "Version",
+       "cause": "Cause",
+       "action": "Action",
+       "state": "State"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": 11,
+   "type": "timeseries",
+   "title": "Alerts, vs. expected",
+   "description": "How many times as many of the last day's purchases raise an alert as when the threshold was chosen. Healthy days reach 2.9 (it depends on how much fraud there is), medium drift about 3, strong drift about 6. After a retraining it should come down again.",
+   "gridPos": {
+    "x": 14,
+    "y": 5,
+    "w": 5,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "chaoslab_alert_share / chaoslab_expected_alert_share",
+     "legendFormat": "Version {{model_version}}",
+     "range": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 10,
+      "showPoints": "never",
+      "axisBorderShow": false,
+      "spanNulls": 60000,
+      "thresholdsStyle": {
+       "mode": "dashed"
+      },
+      "axisSoftMax": 3
+     },
+     "noValue": "no data",
+     "min": 0,
+     "decimals": 1,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "transparent",
+        "value": null
+       },
+       {
+        "color": "#9c9c9c",
+        "value": 1
+       }
+      ]
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "A"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "shades",
+         "fixedColor": "#338ced"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    },
+    "timezone": [
+     "browser"
+    ]
+   }
+  },
+  {
+   "id": 12,
+   "type": "timeseries",
+   "title": "Broken purchases",
+   "description": "Purchases that no model could score, in the last 12 simulated hours. In an emergency, simple rules answer them. They stay set aside all the same, so that someone can repair them.",
+   "gridPos": {
+    "x": 19,
+    "y": 5,
+    "w": 5,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "chaoslab_processed_recently{answered_by=\"nobody\"}",
+     "legendFormat": "Without an answer",
+     "range": true
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "chaoslab_processed_recently{answered_by=\"simple rules\"}",
+     "legendFormat": "Answered by simple rules",
+     "range": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "never",
+      "axisBorderShow": false,
+      "spanNulls": 60000,
+      "axisSoftMax": 5
+     },
+     "noValue": "no data",
+     "min": 0,
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "A"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#dc3c3d"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "B"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    },
+    "timezone": [
+     "browser"
+    ]
+   }
+  },
+  {
+   "id": 13,
+   "type": "row",
+   "title": "Is the champion still good?",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 13,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "id": 14,
    "type": "timeseries",
    "title": "Live PR-AUC over 7 days of labels",
    "description": "The number that matters most, but it is always a week behind, because that is when labels arrive. In 90 days without any fault it stayed between 0.90 and 1.00. In the first week it covers fewer days. Many more normal purchases with the same number of frauds lower it too, even if the model is unchanged.",
    "gridPos": {
     "x": 0,
-    "y": 5,
+    "y": 14,
     "w": 12,
     "h": 8
    },
@@ -563,13 +1040,13 @@
    }
   },
   {
-   "id": 10,
+   "id": 15,
    "type": "timeseries",
    "title": "Recall and precision",
    "description": "Recall is the share of frauds that the champion flags, also where a version on trial answered. Precision is the share of alerts that were fraud. Both over the same 7 days of labels. Many more normal purchases lower precision, but not recall.",
    "gridPos": {
     "x": 12,
-    "y": 5,
+    "y": 14,
     "w": 6,
     "h": 8
    },
@@ -667,13 +1144,13 @@
    }
   },
   {
-   "id": 11,
+   "id": 16,
    "type": "timeseries",
    "title": "Labelled fraud rate",
    "description": "If this jumps while the inputs stay the same, the labels themselves may be wrong. It appears once there are 7 full days of labels, because a rate over a few hours jumps around.",
    "gridPos": {
     "x": 18,
-    "y": 5,
+    "y": 14,
     "w": 6,
     "h": 8
    },
@@ -743,26 +1220,26 @@
    }
   },
   {
-   "id": 12,
+   "id": 17,
    "type": "row",
    "title": "Is a new version on trial? (both score every purchase, but the new one only answers a few)",
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 13,
+    "y": 22,
     "w": 24,
     "h": 1
    },
    "panels": []
   },
   {
-   "id": 13,
+   "id": 18,
    "type": "stat",
    "title": "Releases",
    "description": "Vertical lines in the graphs mark releases. The comparison covers the trial, at most the last 7 simulated days. If the new version fails, the champion answers instead.",
    "gridPos": {
     "x": 0,
-    "y": 14,
+    "y": 23,
     "w": 6,
     "h": 8
    },
@@ -887,13 +1364,13 @@
    }
   },
   {
-   "id": 14,
+   "id": 19,
    "type": "timeseries",
    "title": "Agreement on alerts",
-   "description": "Of all purchases that either version flags, the share that both flag. This needs no labels, so it is the first warning. Low means different, not worse: only labels show which version is right. It appears from 30 flagged purchases on.",
+   "description": "Of all purchases that either version flags, the share that both flag. This needs no labels, so it is the first warning. It appears from 30 flagged purchases on. Below 30%, or from 60 flagged purchases on below 55% (dashed line), the new version is rolled back. In 90 days without any fault, no healthy version got there.",
    "gridPos": {
     "x": 6,
-    "y": 14,
+    "y": 23,
     "w": 6,
     "h": 8
    },
@@ -922,12 +1399,28 @@
       "fillOpacity": 10,
       "showPoints": "never",
       "axisBorderShow": false,
-      "spanNulls": 60000
+      "spanNulls": 60000,
+      "thresholdsStyle": {
+       "mode": "dashed"
+      }
      },
      "noValue": "no data",
      "min": 0,
      "max": 1,
-     "decimals": 0
+     "decimals": 0,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "transparent",
+        "value": null
+       },
+       {
+        "color": "#9c9c9c",
+        "value": 0.55
+       }
+      ]
+     }
     },
     "overrides": [
      {
@@ -964,13 +1457,13 @@
    }
   },
   {
-   "id": 15,
+   "id": 20,
    "type": "timeseries",
    "title": "Alerts during the trial",
    "description": "What each version would flag, whether or not its answer counted.",
    "gridPos": {
     "x": 12,
-    "y": 14,
+    "y": 23,
     "w": 6,
     "h": 8
    },
@@ -1093,13 +1586,13 @@
    }
   },
   {
-   "id": 16,
+   "id": 21,
    "type": "timeseries",
    "title": "PR-AUC on the same purchases",
    "description": "The verdict, but a week late, because that is when labels arrive. It goes on after a trial is over, until the next one starts, to show whether the decision was right. It needs 20 labelled frauds.",
    "gridPos": {
     "x": 18,
-    "y": 14,
+    "y": 23,
     "w": 6,
     "h": 8
    },
@@ -1197,26 +1690,26 @@
    }
   },
   {
-   "id": 17,
+   "id": 22,
    "type": "row",
    "title": "Have the inputs changed? (needs no labels, so it warns a week earlier)",
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 22,
+    "y": 31,
     "w": 24,
     "h": 1
    },
    "panels": []
   },
   {
-   "id": 18,
+   "id": 23,
    "type": "timeseries",
    "title": "Drift over time (PSI)",
-   "description": "Each line shows the input that moved most in its group. In 90 days without any fault, purchases and scores stayed below 0.1 (dashed line). Card activity reached 0.65 in December, when people shop more. That is a real change, but not a fault.",
+   "description": "Each line shows the input that moved most in its group. In 90 days without any fault, purchases stayed below 0.05 and scores below 0.1. If amount, category or distance get above 0.06 (dashed line), an incident is opened. Card activity reached 0.65 in December, when people shop more. That is a real change, but not a fault.",
    "gridPos": {
     "x": 0,
-    "y": 23,
+    "y": 32,
     "w": 8,
     "h": 8
    },
@@ -1283,7 +1776,7 @@
        },
        {
         "color": "#9c9c9c",
-        "value": 0.1
+        "value": 0.06
        }
       ]
      }
@@ -1355,13 +1848,13 @@
    }
   },
   {
-   "id": 19,
+   "id": 24,
    "type": "bargauge",
    "title": "Purchases and scores, 1 day",
-   "description": "The last simulated day compared with the validation data. Every hour of the day keeps its usual weight, so a busier hour alone changes nothing. Green: below 0.1, normal. Amber: 0.1 to 0.25, look into it. Red: above 0.25, a big shift. Empty when there are too few purchases to compare.",
+   "description": "The last simulated day compared with the validation data. Every hour of the day keeps its usual weight, so a busier hour alone changes nothing. Green: below 0.06, normal. Amber: up to 0.25, look into it. Red: above 0.25, a big shift. Age and score do not count for incidents, because they also move without a fault. Empty when there are too few purchases to compare.",
    "gridPos": {
     "x": 8,
-    "y": 23,
+    "y": 32,
     "w": 6,
     "h": 8
    },
@@ -1401,7 +1894,7 @@
        },
        {
         "color": "#fbb315",
-        "value": 0.1
+        "value": 0.06
        },
        {
         "color": "#dc3c3d",
@@ -1475,13 +1968,13 @@
    ]
   },
   {
-   "id": 20,
+   "id": 25,
    "type": "bargauge",
    "title": "Card activity, 7 days",
    "description": "How often cards are used. This follows the weekday and the season, so it has no limit of its own.",
    "gridPos": {
     "x": 14,
-    "y": 23,
+    "y": 32,
     "w": 6,
     "h": 8
    },
@@ -1587,13 +2080,13 @@
    ]
   },
   {
-   "id": 21,
+   "id": 26,
    "type": "stat",
    "title": "Contradictions",
    "description": "All four should be 0. The first is the share of the last simulated day's purchases whose input 'hour' does not match their time. The others count messages in the last real minute. A time is wrong if it is more than 30 minutes away from when the message was sent. A few are normal right after the replay restarts.",
    "gridPos": {
     "x": 20,
-    "y": 23,
+    "y": 32,
     "w": 4,
     "h": 8
    },
@@ -1704,26 +2197,26 @@
    }
   },
   {
-   "id": 22,
+   "id": 27,
    "type": "row",
    "title": "Is the service healthy?",
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 31,
+    "y": 40,
     "w": 24,
     "h": 1
    },
    "panels": []
   },
   {
-   "id": 23,
+   "id": 28,
    "type": "stat",
    "title": "Services",
    "description": "Whether Prometheus can reach each service, and whether the replay has sent something in the last minute. With several workers, one that hangs counts as down. The replay ends when all 90 days are through. After a restart of Docker, let it go on with: docker compose start replay",
    "gridPos": {
     "x": 0,
-    "y": 32,
+    "y": 41,
     "w": 4,
     "h": 8
    },
@@ -1760,13 +2253,24 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
+     "expr": "min(up{job=\"recovery\"}) or vector(0)",
+     "legendFormat": "Recovery",
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
      "expr": "min(up{job=\"api\"}) or vector(0)",
      "legendFormat": "API",
      "instant": true,
      "range": false
     },
     {
-     "refId": "D",
+     "refId": "F",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -1880,13 +2384,13 @@
    }
   },
   {
-   "id": 24,
+   "id": 29,
    "type": "timeseries",
    "title": "Scored per second",
    "description": "In real time. The replay speed decides how fast they arrive.",
    "gridPos": {
     "x": 4,
-    "y": 32,
+    "y": 41,
     "w": 5,
     "h": 8
    },
@@ -1955,13 +2459,13 @@
    }
   },
   {
-   "id": 25,
+   "id": 30,
    "type": "timeseries",
    "title": "Set aside, per minute",
    "description": "Broken and out-of-order purchases are kept in rejected_events. Repeats are ignored; a few are normal after a restart. Broken labels stay in Kafka.",
    "gridPos": {
     "x": 9,
-    "y": 32,
+    "y": 41,
     "w": 5,
     "h": 8
    },
@@ -2107,13 +2611,13 @@
    }
   },
   {
-   "id": 26,
+   "id": 31,
    "type": "timeseries",
    "title": "Scoring delay",
    "description": "From being sent to a stored prediction, so a Kafka outage counts as waiting. Anything above 30 minutes shows as 30 minutes.",
    "gridPos": {
     "x": 14,
-    "y": 32,
+    "y": 41,
     "w": 5,
     "h": 8
    },
@@ -2234,13 +2738,13 @@
    }
   },
   {
-   "id": 27,
+   "id": 32,
    "type": "timeseries",
    "title": "Waiting in Kafka",
    "description": "Arrived but not scored yet. If this keeps rising, the worker cannot keep up.",
    "gridPos": {
     "x": 19,
-    "y": 32,
+    "y": 41,
     "w": 5,
     "h": 8
    },

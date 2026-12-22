@@ -17,6 +17,7 @@ import yaml
 from confluent_kafka import OFFSET_INVALID, Consumer, Producer, TopicPartition
 from prometheus_client import REGISTRY, CollectorRegistry, start_http_server
 from sklearn.metrics import average_precision_score
+from test_results import incident
 
 from chaoslab.features.card import FEATURES
 from chaoslab.monitoring.clock import SimulatedClock
@@ -30,9 +31,10 @@ from chaoslab.monitoring.monitor import (
     scored_by,
 )
 from chaoslab.monitoring.monitor import step as monitor_step
+from chaoslab.recovery.recover import Overview
 from chaoslab.replay.transactions import replay
 from chaoslab.serving.bundle import Bundle
-from chaoslab.serving.database import Database, Prediction
+from chaoslab.serving.database import Database, Prediction, Rejection
 from chaoslab.serving.schema import Label
 from chaoslab.serving.worker import step
 from chaoslab.stream import StalePositionError, open_consumer, replay_headers
@@ -109,7 +111,10 @@ def model():
     """Facts about version 1, and the normal data it was validated on."""
     rng, times = np.random.default_rng(99), evenly(20_000, NOW - 20 * DAY, NOW)
     normal = inputs(rng, times).assign(score=rng.random(20_000))
-    info = {"model": "fraud-unit", "version": "1", "run_id": "a", "test_pr_auc": 0.9}
+    info = {
+        "model": "fraud-unit", "version": "1", "run_id": "a",
+        "test_pr_auc": 0.9, "test_recall": 0.8, "alert_share": 0.01,
+    }
     return Bundle(info, make_reference(normal, pd.Series(times)), b"")
 
 
@@ -286,6 +291,10 @@ def test_wrongly_dated_purchases_change_nothing(database, published):
     fill(database, 200, datetime(1, 1, 1), datetime(1, 2, 1), labelled=False, start=20_000)
     assert drift_of(published, "amount") == before
     assert published("purchases_last_day", model_version="1") == 3_000
+    # Otherwise the newest purchase would be the one from the year 9999, and nothing would look broken.
+    set_aside(database, 300, NOW - DAY / 4, NOW)
+    set_aside(database, 5, datetime(9999, 1, 1), datetime(9999, 2, 1), start=95_000)
+    assert recently(published) == [1_500, 0, 300]
 
 
 def test_volume_and_alerts_cover_exactly_one_day_per_version(database, published):
@@ -317,6 +326,111 @@ def test_a_very_busy_week_is_read_completely(database, started):
     week = database.scored(NOW - WEEK, NOW).sort_values("event_time")
     np.testing.assert_array_equal(week["score"], scores)
     assert week["amount"].dtype == float and set(week["category"]) == {"food", "fuel"}
+
+
+# ---- purchases that were set aside --------------------------------------------------------------
+
+
+def set_aside(database, count, first, last, *, alerts=0, answered=0, start=90_000):
+    """Broken purchases. Simple rules answered the first ones, some of them with an alert."""
+    times = evenly(count, first, last)
+    database.save([], [
+        Rejection(2, start + i, "invalid", "amount: missing", b"{}", times[i], f"b-{start + i}",
+                  i < alerts if i < answered else None, "a rule" if i < answered else None)
+        for i in range(count)
+    ])
+
+
+def recently(published, **options):
+    return [published("processed_recently", answered_by=who, **options) for who in ("a model", "simple rules", "nobody")]
+
+
+def test_it_counts_what_became_of_the_newest_purchases(database, published):
+    hour = timedelta(hours=1)
+    fill(database, 1_100, NOW - 11 * hour, NOW)
+    fill(database, 500, NOW - 40 * hour, NOW - 13 * hour, start=10_000)  # too old
+    set_aside(database, 100, NOW - 11 * hour, NOW, answered=60)
+    set_aside(database, 50, NOW - 40 * hour, NOW - 13 * hour, start=95_000)
+    assert recently(published) == [1_100, 60, 40]
+
+
+def test_a_worker_that_is_behind_does_not_look_like_a_healthy_one(database, published):
+    """Its newest purchases count, however old they are. But a day later they are old news."""
+    hour = timedelta(hours=1)
+    fill(database, 500, NOW - 14 * hour, NOW - 5 * hour)
+    set_aside(database, 100, NOW - 14 * hour, NOW - 5 * hour)
+    assert recently(published) == [500, 0, 100]
+    assert recently(published, now=NOW + 12 * hour) == [None, None, None]
+
+
+def test_an_alert_of_the_simple_rules_counts_as_caught(database, published):
+    is_fraud, scores = fill(database, 600, NOW - 2 * WEEK, NOW - WEEK)
+    before = published("frauds_caught_share")
+    set_aside(database, 40, NOW - 2 * WEEK, NOW - WEEK, answered=30, alerts=20)
+    database.save_labels([Label(txn_id=f"b-{90_000 + i}", is_fraud=True, ts=NOW - DAY) for i in range(40)])
+    caught = (is_fraud & (scores > 0.5)).sum()
+    assert before == pytest.approx(caught / is_fraud.sum())
+    assert published("frauds_caught_share") == pytest.approx((caught + 20) / (is_fraud.sum() + 40))
+    assert published("label_window_purchases", model_version="simple rules") == 30
+    assert published("label_window_purchases", model_version="none") == 10
+
+
+def test_a_corrected_copy_does_not_take_the_alert_of_the_simple_rules_away(database, published):
+    """Someone was already warned, whatever the model says about the repaired purchase later."""
+    fill(database, 600, NOW - 2 * WEEK, NOW - WEEK)
+    set_aside(database, 40, NOW - 2 * WEEK, NOW - WEEK, answered=40, alerts=40)
+    database.save_labels([Label(txn_id=f"b-{90_000 + i}", is_fraud=True, ts=NOW - DAY) for i in range(40)])
+    before = published("frauds_caught_share")
+    database.save([Prediction(f"b-{90_000 + i}", "card", NOW - 10 * DAY, {}, 0.1, False, "1", None, None, None,
+                              1, 0, 90_000 + i) for i in range(40)], [])
+    assert published("frauds_caught_share") == before
+
+
+def test_the_share_of_alerts_does_not_depend_on_the_volume(database, published):
+    _, scores = fill(database, 1_500, NOW - DAY, NOW)
+    assert published("alert_share", model_version="1") == pytest.approx((scores > 0.5).mean())
+    assert published("alert_share", now=NOW + 3 * DAY, model_version="1") is None
+
+
+def test_it_says_what_to_expect_from_the_champion(published, trial):
+    assert published("expected_recall", model_version="1") == 0.8
+    assert published("expected_alert_share", model_version="1") == 0.01
+    assert published("expected_recall", model_version="2") is None  # that would give a bad one away
+
+
+@pytest.mark.parametrize("gate", [{}, {"gate": {"passed": True}}])
+def test_it_says_whether_the_version_on_trial_has_passed_the_gate(database, published, started, releases, model, gate):
+    info = {**model.info, "version": "2", "run_id": "b", **gate}
+    release = releases.canary(model._replace(info=info), 0.25)
+    fill_trial(database, 100, NOW - DAY, NOW, release)
+    assert published("trial_gated") == bool(gate)
+
+
+# ---- every round is kept -------------------------------------------------------------------------
+
+
+def test_every_round_is_stored_for_those_who_decide(database, topics, trial, query):
+    fill(database, 1_500, NOW - DAY, NOW)
+    clock = SimulatedClock(KAFKA, topics)
+    send(topics.transactions, b"{}", headers=replay_headers(NOW))
+    labels = LabelCollector(KAFKA, topics.labels, database)
+    monitor_step(labels, clock, Results(), due=0)
+    labels.consumer.close()
+    [(at, numbers)] = query("SELECT at, numbers FROM measurements")
+    assert at == NOW and (numbers["champion"], numbers["canary"]) == ("1", "2")
+    assert numbers["processed_recently[nobody]"] == 0 and 0 < numbers["drift_psi[amount, 1d]"] < 0.1
+    assert not any("test_pr_auc" in name for name in numbers)  # it would give a bad model away
+
+
+def test_nothing_is_stored_while_nothing_can_be_measured(database, topics, started, query):
+    """Whoever decides must not take old numbers for new ones."""
+    labels = LabelCollector(KAFKA, topics.labels, database)
+    clock = SimulatedClock(KAFKA, topics)
+    monitor_step(labels, clock, Results(), due=0)
+    send(topics.transactions, b"{}", headers=replay_headers(NOW), timestamp=int((time.time() - 100) * 1000))
+    monitor_step(labels, clock, Results(), due=0)
+    labels.consumer.close()
+    assert query("SELECT count(*) FROM measurements") == [(0,)]
 
 
 def test_every_input_is_watched_in_exactly_one_way():
@@ -697,7 +811,9 @@ def test_the_dashboard_only_asks_for_numbers_that_exist(database, trial):
     fill(database, 9_000, NOW - WEEK, NOW, labelled=False, start=10_000)
     fill_trial(database, 700, NOW - 2 * WEEK, NOW - WEEK, trial)
     fill_trial(database, 700, NOW - WEEK, NOW, trial, labelled=False, start=60_000)
-    samples = [s for m in [*measure(database, NOW), *REGISTRY.collect()] for s in m.samples]
+    overview = Overview()
+    overview.update([incident(hours=0, outcome="human")])
+    samples = [s for m in [*measure(database, NOW), *overview.collect(), *REGISTRY.collect()] for s in m.samples]
     prometheus = yaml.safe_load((DASHBOARD.parents[2] / "prometheus.yml").read_text())
     jobs = {job["job_name"]: job for job in prometheus["scrape_configs"]}
     kept = jobs["redpanda"]["metric_relabel_configs"][0]["regex"]

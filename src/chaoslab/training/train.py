@@ -42,7 +42,10 @@ def fit_logistic(train: pd.DataFrame, valid: pd.DataFrame) -> Pipeline:
     return model.fit(train[FEATURES], train["is_fraud"])
 
 
-def fit_lightgbm(train: pd.DataFrame, valid: pd.DataFrame) -> Pipeline:
+def fit_lightgbm(
+    train: pd.DataFrame, valid: pd.DataFrame | None = None, trees: int = 1000, weights: pd.Series | None = None
+) -> Pipeline:
+    """With `valid`, it stops as soon as more trees do not help there any more."""
     encode = make_column_transformer(
         (OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1), ["category"]),
         ("passthrough", NUMERIC),
@@ -51,15 +54,15 @@ def fit_lightgbm(train: pd.DataFrame, valid: pd.DataFrame) -> Pipeline:
     # backed by almost no evidence; their extreme scores made results depend on the seed.
     model = lgb.LGBMClassifier(
         min_child_weight=5.0,
-        n_estimators=1000, learning_rate=0.05, num_leaves=31, min_child_samples=50,
+        n_estimators=trees, learning_rate=0.05, num_leaves=31, min_child_samples=50,
         subsample=0.8, subsample_freq=1, colsample_bytree=0.8, random_state=42, verbose=-1,
     )
-    model.fit(
-        encode.transform(train[FEATURES]), train["is_fraud"],
-        eval_X=encode.transform(valid[FEATURES]), eval_y=valid["is_fraud"],
-        eval_metric="average_precision",
-        callbacks=[lgb.early_stopping(50, first_metric_only=True, verbose=False)],
-    )
+    stop_early = {} if valid is None else {
+        "eval_X": encode.transform(valid[FEATURES]), "eval_y": valid["is_fraud"],
+        "eval_metric": "average_precision",
+        "callbacks": [lgb.early_stopping(50, first_metric_only=True, verbose=False)],
+    }
+    model.fit(encode.transform(train[FEATURES]), train["is_fraud"], sample_weight=weights, **stop_early)
     return Pipeline([("encode", encode), ("model", model)])
 
 

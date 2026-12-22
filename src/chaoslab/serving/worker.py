@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from chaoslab import settings
 from chaoslab.features.card import OutOfOrderError
+from chaoslab.serving import fallback
 from chaoslab.serving.bundle import Bundle
 from chaoslab.serving.card_store import CardStore, DifferentDataError
 from chaoslab.serving.database import Database, Prediction, Rejection
@@ -80,7 +81,7 @@ class Worker:
           same features. Purchases with an answer keep it, even if another model runs by now
         - after the second, the saved position is past this batch, so it is never read again
         """
-        batch_starts, last, valid, rejections = {}, {}, [], []
+        batch_starts, last, valid, broken, rejections = {}, {}, [], [], []
         for event in events:
             batch_starts.setdefault(event.partition, event.offset)
             expected = last.get(event.partition, event.offset - 1) + 1
@@ -88,12 +89,13 @@ class Worker:
                 raise StalePositionError(f"Partition {event.partition}: message {expected} is missing")
             last[event.partition] = event.offset
             if not event.readable:
-                rejections.append(_reject(event, "invalid", "event: cannot be unpacked"))
+                broken.append(_reject(event, "invalid", "event: cannot be unpacked"))
                 continue
             try:
                 valid.append((event, Transaction.model_validate_json(event.value or b"").to_txn()))
             except ValidationError as error:
-                rejections.append(_reject(event, "invalid", _explain(error)))
+                left = fallback.read(event.value)
+                broken.append(_reject(event, "invalid", _explain(error), left and left.txn_id))
 
         with self.database.batch() as release:
             stored = self.database.find([txn["txn_id"] for _, txn in valid])
@@ -107,15 +109,16 @@ class Worker:
                     continue
                 problem = _wrong_time(event, txn)
                 if problem:
-                    rejections.append(_reject(event, "invalid", problem))
+                    rejections.append(_reject(event, "invalid", problem, txn["txn_id"]))
                     continue
                 try:
                     seen = history.features(txn)
                 except OutOfOrderError as error:
-                    rejections.append(_reject(event, "out_of_order", str(error)))
+                    rejections.append(_reject(event, "out_of_order", str(error), txn["txn_id"]))
                     continue
                 if seen["count_24h"] >= MAX_PER_DAY:
-                    rejections.append(_reject(event, "invalid", "card: too many purchases in a day"))
+                    problem = "card: too many purchases in a day"
+                    rejections.append(_reject(event, "invalid", problem, txn["txn_id"]))
                     continue
                 accepted.append((event, txn, seen))
                 history.add(txn)
@@ -133,6 +136,9 @@ class Worker:
                 )
                 for (event, txn, seen), answer in zip(new, answers, strict=True)
             ]
+            if broken and self.database.emergency():
+                broken = self._answer_by_rules(broken, predictions)
+            rejections += broken
             self.database.save(predictions, rejections)
         self.cards.save(history, last)
 
@@ -140,6 +146,26 @@ class Worker:
         counts["scored"] = len(accepted)
         counts["duplicate"] = len(events) - counts.total()
         return +counts  # drops the zeros
+
+
+    def _answer_by_rules(self, broken: list[Rejection], predictions: list[Prediction]) -> list[Rejection]:
+        """They stay set aside, but get at least a simple answer, if enough of them is left."""
+        left = {rejection: found for rejection in broken if (found := fallback.read(rejection.payload))}
+        if not left:
+            return broken
+        times = [purchase.ts for purchase in left.values()]
+        alerts = self.database.alerts(
+            [purchase.card for purchase in left.values()],
+            after=min(times) - fallback.SUSPICIOUS_FOR, until=max(times),
+        )
+        for prediction in predictions:  # of this batch, so not stored yet
+            if prediction.alert:
+                alerts.setdefault(prediction.card, []).append(prediction.event_time)
+        return [
+            rejection._replace(**fallback.answer(left[rejection], alerts.get(left[rejection].card, []))._asdict())
+            if rejection in left else rejection
+            for rejection in broken
+        ]
 
 
 def _wrong_time(event: Event, txn: dict) -> str | None:
@@ -154,8 +180,9 @@ def _wrong_time(event: Event, txn: dict) -> str | None:
     return "ts: in the future" if ahead > TIME_TOLERANCE else None
 
 
-def _reject(event: Event, reason: str, detail: str) -> Rejection:
-    return Rejection(event.partition, event.offset, reason, detail, event.value or b"")
+def _reject(event: Event, reason: str, detail: str, txn_id: str | None = None) -> Rejection:
+    payload = event.value or b""
+    return Rejection(event.partition, event.offset, reason, detail, payload, event.sent_at, txn_id)
 
 
 def _explain(error: ValidationError) -> str:

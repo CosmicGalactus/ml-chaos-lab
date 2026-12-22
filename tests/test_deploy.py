@@ -1,7 +1,9 @@
 """Docker Compose and Kubernetes describe the same platform twice, so check that they agree."""
 
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -98,6 +100,22 @@ def test_only_the_replay_can_see_the_faults():
     assert settings["FAULT_FILE"].startswith("/faults/")
     assert [n for n, s in COMPOSE.items() if any(":/faults:ro" in str(v) for v in s.get("volumes", []))] == ["replay"]
     assert "faults" not in str(CLUSTER["volumes"])
+
+
+def test_recovery_reaches_nothing_but_the_database():
+    """One day, an AI makes the diagnosis there. It must not find any files, faults or models."""
+    assert COMPOSE["recovery"]["volumes"] == [] and "ports" not in COMPOSE["recovery"]
+    assert [v["name"] for v in PROGRAMS["recovery"]["volumes"]] == ["tmp"]
+    assert set(COMPOSE["recovery"]["depends_on"]) == {"postgres"}
+
+
+@pytest.mark.parametrize("value, acts", [("on", True), ("off", False), ("OFF", False), ("false", False), ("", False)])
+def test_a_misspelled_switch_never_lets_it_act(value, acts):
+    code = "from chaoslab import settings; print(settings.AUTOMATIC_RECOVERY)"
+    env = {**os.environ, "AUTOMATIC_RECOVERY": value}
+    said = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    assert said.stdout.strip() == str(acts)
+    assert "\nAUTOMATIC_RECOVERY=on\n" in (ROOT / "deploy/platform.env").read_text()
 
 
 def test_websites_cannot_read_the_numbers():
