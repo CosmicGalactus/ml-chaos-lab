@@ -14,12 +14,19 @@ from confluent_kafka import (
     TopicPartition,
 )
 from confluent_kafka.admin import AdminClient, NewTopic
+from prometheus_client import Counter
 
 # Purchases on one card always share a partition, so they stay in order. Up to this many
 # workers could split the cards between them.
 PARTITIONS = 3
 
 LABEL_DELAY = timedelta(days=7)
+
+# Clocks are never perfectly equal, and after a restart the replay sends a few messages late.
+TIME_TOLERANCE = timedelta(minutes=30)
+WRONG_TIME = Counter(
+    "chaoslab_wrong_time_total", "Messages whose own time is not when they were sent", ["topic"]
+)
 
 
 class Topics(NamedTuple):
@@ -28,6 +35,14 @@ class Topics(NamedTuple):
 
 
 TOPICS = Topics()
+
+
+class StalePositionError(RuntimeError):
+    """The saved position is not the one that this reader last saw.
+
+    Either another reader has taken over, or older data was restored. Carrying on would skip or
+    repeat messages, so the reader must start again from the saved position.
+    """
 
 
 def create_topic(servers: str, topic: str) -> None:
@@ -84,18 +99,36 @@ def open_viewer(servers: str, name: str) -> Consumer:
     })
 
 
-def newest_messages(viewer: Consumer, topic: str, partition: int, count: int) -> Iterator[Message]:
-    """The last messages of a partition, oldest first."""
-    _, end = viewer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
-    position = max(0, end - count)
-    viewer.assign([TopicPartition(topic, partition, position)])
-    while position < end:
+def newest[T](
+    viewer: Consumer, topic: str, partition: int, read: Callable[[Message], T | None]
+) -> T | None:
+    """What `read` makes of the newest message that it accepts, or None if it accepts none.
+
+    Usually that is the very last one. But others may write here too, so this looks back ever
+    further until one turns up.
+    """
+    start, end = viewer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
+    count = 100
+    while end > start:
+        first, found = max(start, end - count), None
+        for message in _messages(viewer, topic, partition, first, end):
+            result = read(message)
+            found = found if result is None else result
+        if found is not None:
+            return found
+        end, count = first, count * 10
+    return None
+
+
+def _messages(viewer, topic, partition, first, end) -> Iterator[Message]:
+    viewer.assign([TopicPartition(topic, partition, first)])
+    while first < end:
         message = viewer.poll(10)
         if message is None:
             raise TimeoutError(f"Could not read the end of {topic}, partition {partition}")
         if message.error():
             raise KafkaException(message.error())
-        position = message.offset() + 1
+        first = message.offset() + 1
         yield message
 
 
@@ -105,10 +138,25 @@ def replay_headers(simulated_time: datetime) -> list[tuple[str, bytes]]:
 
 
 def is_from_replay(message: Message) -> bool:
-    return ("sender", b"replay") in (message.headers() or [])
+    return _headers(message).get("sender") == b"replay"
 
 
 def replay_time(message: Message) -> datetime | None:
     """The simulated time at which the replay sent this, or None if it came from elsewhere."""
-    time = dict(message.headers() or []).get("simulated_time")
-    return datetime.fromisoformat(time.decode()) if time and is_from_replay(message) else None
+    return parse_time(_headers(message).get("simulated_time")) if is_from_replay(message) else None
+
+
+def parse_time(text: str | bytes | None) -> datetime | None:
+    """A simulated time, or None if this is not one. Simulated times never have a zone."""
+    try:
+        time = datetime.fromisoformat(text.decode() if isinstance(text, bytes) else text)
+    except (TypeError, ValueError):
+        return None
+    return None if time.tzinfo else time
+
+
+def _headers(message: Message) -> dict[str, bytes | None]:
+    try:
+        return dict(message.headers() or [])
+    except UnicodeDecodeError:  # the replay never writes such a header, so it is someone else's
+        return {}

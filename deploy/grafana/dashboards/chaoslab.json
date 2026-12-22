@@ -16,7 +16,7 @@
    "id": 1,
    "type": "stat",
    "title": "Live PR-AUC",
-   "description": "How well the model ranks fraud above normal purchases, over the last 7 simulated days of labels. 1 is perfect, and random guessing would score about 0.003. Labels arrive 7 simulated days late, and it takes 20 frauds for a number that means something, so the first one appears after about 8 days. No number later on means that too few frauds were labelled in that week, that most purchases were never scored, that labels stopped arriving, or that the monitor is down.",
+   "description": "How well the model ranks fraud above normal purchases, over the last 7 simulated days of labels. 1 is perfect, and random guessing would score about 0.003. Labels arrive 7 simulated days late, and it takes 20 frauds for a number that means something, so the first one appears after about 8 days. No number later on means that too few frauds were labelled in that week, that most purchases were never scored, that labels stopped arriving, or that the replay or the monitor is not running.",
    "gridPos": {
     "x": 0,
     "y": 0,
@@ -189,7 +189,7 @@
    "id": 4,
    "type": "stat",
    "title": "Lost labels",
-   "description": "Purchases of a recent week whose label should be here for at least a day, but is not. Without labels, live accuracy cannot be trusted.",
+   "description": "Purchases of a recent week whose label should be here for at least a day, but is missing or carries a wrong time. Without labels, live accuracy cannot be trusted.",
    "gridPos": {
     "x": 10,
     "y": 0,
@@ -417,7 +417,7 @@
    "id": 9,
    "type": "timeseries",
    "title": "Live PR-AUC over 7 days of labels",
-   "description": "The number that matters most, but it is always a week behind, because that is when labels arrive. In 90 days without any fault it stayed between 0.90 and 1.00.",
+   "description": "The number that matters most, but it is always a week behind, because that is when labels arrive. In 90 days without any fault it stayed between 0.90 and 1.00. In the first week it covers fewer days. Many more normal purchases with the same number of frauds lower it too, even if the model is unchanged.",
    "gridPos": {
     "x": 0,
     "y": 5,
@@ -550,7 +550,7 @@
    "id": 10,
    "type": "timeseries",
    "title": "Recall and precision",
-   "description": "Recall is the share of frauds that raised an alert. Precision is the share of alerts that were fraud. Both over the same 7 days of labels.",
+   "description": "Recall is the share of frauds that raised an alert. Precision is the share of alerts that were fraud. Both over the same 7 days of labels. Many more normal purchases lower precision, but not recall.",
    "gridPos": {
     "x": 12,
     "y": 5,
@@ -654,7 +654,7 @@
    "id": 11,
    "type": "timeseries",
    "title": "Labelled fraud rate",
-   "description": "If this jumps while the inputs stay the same, the labels themselves may be wrong.",
+   "description": "If this jumps while the inputs stay the same, the labels themselves may be wrong. It appears once there are 7 full days of labels, because a rate over a few hours jumps around.",
    "gridPos": {
     "x": 18,
     "y": 5,
@@ -672,7 +672,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum(chaoslab_label_window_frauds) / sum(chaoslab_label_window_purchases)",
+     "expr": "(sum(chaoslab_label_window_frauds) / sum(chaoslab_label_window_purchases)) and on() (chaoslab_label_window_days > 6.9)",
      "legendFormat": "Fraud rate",
      "range": true
     }
@@ -747,7 +747,7 @@
    "gridPos": {
     "x": 0,
     "y": 14,
-    "w": 10,
+    "w": 8,
     "h": 8
    },
    "datasource": {
@@ -888,11 +888,11 @@
    "id": 14,
    "type": "bargauge",
    "title": "Purchases and scores, 1 day",
-   "description": "The last simulated day compared with the validation data. Every hour of the day keeps its usual weight, so more purchases alone change nothing. Green: below 0.1, normal. Amber: 0.1 to 0.25, look into it. Red: above 0.25, a big shift. Empty when there are too few purchases to compare.",
+   "description": "The last simulated day compared with the validation data. Every hour of the day keeps its usual weight, so a busier hour alone changes nothing. Green: below 0.1, normal. Amber: 0.1 to 0.25, look into it. Red: above 0.25, a big shift. Empty when there are too few purchases to compare.",
    "gridPos": {
-    "x": 10,
+    "x": 8,
     "y": 14,
-    "w": 7,
+    "w": 6,
     "h": 8
    },
    "datasource": {
@@ -1010,9 +1010,9 @@
    "title": "Card activity, 7 days",
    "description": "How often cards are used. This follows the weekday and the season, so it has no limit of its own.",
    "gridPos": {
-    "x": 17,
+    "x": 14,
     "y": 14,
-    "w": 7,
+    "w": 6,
     "h": 8
    },
    "datasource": {
@@ -1118,6 +1118,123 @@
   },
   {
    "id": 16,
+   "type": "stat",
+   "title": "Contradictions",
+   "description": "All four should be 0. The first is the share of the last simulated day's purchases whose input 'hour' does not match their time. The others count messages in the last real minute. A time is wrong if it is more than 30 minutes away from when the message was sent. A few are normal right after the replay restarts.",
+   "gridPos": {
+    "x": 20,
+    "y": 14,
+    "w": 4,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "chaoslab_wrong_hour_share",
+     "legendFormat": "Scored with a wrong hour",
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(chaoslab_wrong_time_total{topic=\"transactions\"}[1m]))",
+     "legendFormat": "Purchases with a wrong time",
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(chaoslab_wrong_time_total{topic=\"labels\"}[1m]))",
+     "legendFormat": "Labels with a wrong time",
+     "instant": true,
+     "range": false
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(increase(chaoslab_labels_total{outcome=\"corrected\"}[1m]))",
+     "legendFormat": "Labels corrected later",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "no data",
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       },
+       {
+        "color": "#fbb315",
+        "value": 0.001
+       }
+      ]
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "A"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "percentunit"
+       },
+       {
+        "id": "decimals",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value_and_name",
+    "orientation": "horizontal",
+    "justifyMode": "auto",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    }
+   }
+  },
+  {
+   "id": 17,
    "type": "row",
    "title": "Is the service healthy?",
    "collapsed": false,
@@ -1130,10 +1247,10 @@
    "panels": []
   },
   {
-   "id": 17,
+   "id": 18,
    "type": "stat",
    "title": "Services",
-   "description": "Whether Prometheus can reach each service.",
+   "description": "Whether Prometheus can reach each service, and whether the replay has sent something in the last minute. It also stops when all 90 days are through.",
    "gridPos": {
     "x": 0,
     "y": 23,
@@ -1188,6 +1305,17 @@
      "legendFormat": "Kafka",
      "instant": true,
      "range": false
+    },
+    {
+     "refId": "E",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "chaoslab_replay_silent_seconds < bool 60",
+     "legendFormat": "Replay",
+     "instant": true,
+     "range": false
     }
    ],
    "fieldConfig": {
@@ -1223,7 +1351,48 @@
       }
      ]
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "E"
+      },
+      "properties": [
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "0": {
+            "text": "Stopped"
+           },
+           "1": {
+            "text": "Running"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "#fbb315",
+           "value": null
+          },
+          {
+           "color": "#0aac23",
+           "value": 1
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "colorMode": "value",
@@ -1241,7 +1410,7 @@
    }
   },
   {
-   "id": 18,
+   "id": 19,
    "type": "timeseries",
    "title": "Scored per second",
    "description": "In real time. The replay speed decides how fast they arrive.",
@@ -1316,7 +1485,7 @@
    }
   },
   {
-   "id": 19,
+   "id": 20,
    "type": "timeseries",
    "title": "Set aside, per minute",
    "description": "Broken and out-of-order purchases are kept in rejected_events. Repeats are ignored; a few are normal after a restart. Broken labels stay in Kafka.",
@@ -1468,10 +1637,10 @@
    }
   },
   {
-   "id": 20,
+   "id": 21,
    "type": "timeseries",
    "title": "Scoring delay",
-   "description": "From entering Kafka to a stored prediction. Anything above 30 minutes shows as 30 minutes.",
+   "description": "From being sent to a stored prediction, so a Kafka outage counts as waiting. Anything above 30 minutes shows as 30 minutes.",
    "gridPos": {
     "x": 14,
     "y": 23,
@@ -1595,7 +1764,7 @@
    }
   },
   {
-   "id": 21,
+   "id": 22,
    "type": "timeseries",
    "title": "Waiting in Kafka",
    "description": "Arrived but not scored yet. If this keeps rising, the worker cannot keep up.",

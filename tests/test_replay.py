@@ -7,7 +7,7 @@ import pytest
 
 from chaoslab.replay.transactions import paced, timeline
 from chaoslab.serving.schema import Label, Transaction
-from chaoslab.stream import TOPICS
+from chaoslab.stream import TOPICS, is_from_replay, replay_time
 
 START = datetime(2020, 10, 3)
 
@@ -88,3 +88,14 @@ def test_a_restart_continues_each_topic_from_its_own_position(run, messages):
     rest = list(timeline(path, TOPICS, after))
     assert [m for m in rest if m.topic == "transactions"] == [m for m in messages if m.topic == "transactions"][501:]
     assert [m for m in rest if m.topic == "labels"] == [m for m in messages if m.topic == "labels"][21:]
+
+
+def test_a_message_with_unreadable_headers_is_not_ours():
+    """Kafka allows any bytes as a header's name, but the client only reads UTF-8."""
+
+    def headers():
+        return b"\xff".decode()
+
+    message = SimpleNamespace(headers=headers)
+    assert not is_from_replay(message)
+    assert replay_time(message) is None

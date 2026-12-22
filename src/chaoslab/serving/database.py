@@ -1,14 +1,19 @@
 """Predictions in PostgreSQL, and the true labels that follow a week later."""
 
+import itertools
 import math
+from collections import Counter
 from datetime import datetime
 from typing import NamedTuple
 
 import pandas as pd
 import psycopg
+import psycopg.rows
 from psycopg.types.json import Jsonb
 
+from chaoslab.features.card import FEATURES
 from chaoslab.serving.schema import Label
+from chaoslab.stream import StalePositionError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS predictions (
@@ -73,6 +78,14 @@ class Rejection(NamedTuple):
     payload: bytes
 
 
+def find_prediction(url: str, txn_id: str) -> dict | None:
+    """The stored answer for one purchase, if there is one."""
+    with psycopg.connect(url, connect_timeout=2, row_factory=psycopg.rows.dict_row) as connection:
+        return connection.execute(
+            "SELECT txn_id, score, alert, model_version FROM predictions WHERE txn_id = %s", [txn_id]
+        ).fetchone()
+
+
 class Database:
     def __init__(self, url: str) -> None:
         self._connection = psycopg.connect(url, autocommit=True, connect_timeout=5)
@@ -104,22 +117,50 @@ class Database:
                 rejections,
             )
 
-    def save_labels(self, labels: list[Label], positions: dict[int, int]) -> None:
-        """Store labels and the last offset they include, per partition: all of it or nothing.
+    def save_labels(
+        self,
+        labels: list[Label],
+        after: dict[int, int | None] | None = None,
+        until: dict[int, int] | None = None,
+    ) -> Counter:
+        """Store labels and how far they reach, per partition: all of it or nothing.
 
-        A label that is already known stays as it is.
+        `after` and `until` are the last offsets before this batch and in it. The last label for a
+        purchase wins, because banks correct their mistakes. So if the replay restarts and sends an
+        old label again, it undoes a correction made in those last moments, and is counted as one.
+        Returns how many were new, corrected or duplicates.
         """
+        after, until, outcomes, changed = after or {}, until or {}, Counter(), {}
         with self._connection.transaction(), self._connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM label_positions FOR UPDATE")
+            stored = dict(cursor.fetchall())
+            if any(stored.get(partition) != offset for partition, offset in after.items()):
+                raise StalePositionError(f"This batch follows {after}, but {stored} is stored")
+
+            cursor.execute(
+                "SELECT txn_id, is_fraud, known_at FROM labels WHERE txn_id = ANY(%s)",
+                [[label.txn_id for label in labels]],
+            )
+            known = {txn_id: tuple(rest) for txn_id, *rest in cursor}
+            for txn_id, *rest in ((label.txn_id, label.is_fraud, label.ts) for label in labels):
+                before, now = known.get(txn_id), tuple(rest)
+                if before == now:
+                    outcomes["duplicate"] += 1
+                else:
+                    outcomes["corrected" if before else "new"] += 1
+                    known[txn_id] = changed[txn_id] = now
             cursor.executemany(
                 "INSERT INTO labels (txn_id, is_fraud, known_at) VALUES (%s, %s, %s)"
-                " ON CONFLICT (txn_id) DO NOTHING",
-                [(label.txn_id, label.is_fraud, label.ts) for label in labels],
+                " ON CONFLICT (txn_id) DO UPDATE"
+                " SET is_fraud = EXCLUDED.is_fraud, known_at = EXCLUDED.known_at",
+                [(txn_id, *rest) for txn_id, rest in changed.items()],
             )
             cursor.executemany(
                 "INSERT INTO label_positions VALUES (%s, %s) ON CONFLICT (kafka_partition)"
                 " DO UPDATE SET kafka_offset = EXCLUDED.kafka_offset",
-                list(positions.items()),
+                list(until.items()),
             )
+        return outcomes
 
     def label_position(self, partition: int) -> int | None:
         """The offset of the last label stored from this partition, if there is one."""
@@ -129,28 +170,46 @@ class Database:
         return row and row[0]
 
     def scored(self, after: datetime, until: datetime) -> pd.DataFrame:
-        """What the model saw and answered in a stretch of simulated time."""
-        return self._table(
-            "SELECT event_time, features, score, alert, model_version FROM predictions"
-            " WHERE event_time > %s AND event_time <= %s",
-            [after, until],
-        )
+        """What the model saw and answered in a stretch of simulated time, one column per input.
+
+        It is read in pieces. A whole week as Python objects would take four times the memory.
+        """
+        plain, pieces = ["event_time", "score", "alert", "model_version"], []
+        with self._connection.cursor() as cursor:
+            rows = cursor.stream(
+                f"SELECT {', '.join(plain)}, features FROM predictions"
+                " WHERE event_time > %s AND event_time <= %s",
+                [after, until], size=1_000,
+            )
+            for piece in itertools.batched(rows, 10_000):
+                inputs = pd.DataFrame([row[-1] for row in piece], columns=FEATURES)
+                answers = pd.DataFrame([row[:-1] for row in piece], columns=plain)
+                pieces.append(answers.join(inputs))
+        if not pieces:
+            return pd.DataFrame(columns=[*plain, *FEATURES])
+        return pd.concat(pieces, ignore_index=True)
 
     def labelled(self, after: datetime, until: datetime) -> pd.DataFrame:
         """Purchases whose label became known in that time, whether they were scored or not."""
         return self._table(
-            "SELECT is_fraud, event_time, score, alert, model_version"
+            "SELECT is_fraud, known_at, event_time, score, alert, model_version"
             " FROM labels LEFT JOIN predictions USING (txn_id)"
             " WHERE known_at > %s AND known_at <= %s",
             [after, until],
         )
 
-    def count_unlabelled(self, after: datetime, until: datetime) -> int:
-        """Purchases from a stretch of simulated time whose label has not arrived."""
+    def count_unlabelled(
+        self, after: datetime, until: datetime, known_after: datetime, known_until: datetime
+    ) -> int:
+        """Purchases from a stretch of simulated time without a label that became known in another.
+
+        So a label with a wrong time counts as missing, because `labelled` would not find it.
+        """
         [count] = self._connection.execute(
-            "SELECT count(*) FROM predictions LEFT JOIN labels USING (txn_id)"
+            "SELECT count(*) FROM predictions LEFT JOIN labels ON labels.txn_id = predictions.txn_id"
+            " AND known_at > %s AND known_at <= %s"
             " WHERE event_time > %s AND event_time <= %s AND labels.txn_id IS NULL",
-            [after, until],
+            [known_after, known_until, after, until],
         ).fetchone()
         return count
 

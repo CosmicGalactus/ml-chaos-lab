@@ -12,7 +12,7 @@ The data is **simulated**: the Sparkov credit card dataset, not real bank transa
 
 ## Run it
 
-You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libomp`.
+You need Python 3.12 or newer. On a Mac, LightGBM also needs `brew install libomp`.
 
 1. Install and test:
 
@@ -48,7 +48,7 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
 
 5. Compare runs in a browser: `mlflow ui --backend-store-uri sqlite:///mlflow.db`
 
-6. Start the whole platform (give Docker about 3 GB of memory and 8 GB of disk space):
+6. Start the whole platform (give Docker about 3 GB of memory and 10 GB of disk space):
 
    ```bash
    python -m chaoslab.serving.export --config configs/real.yaml
@@ -56,8 +56,9 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
    ```
 
    The newest 15% of the data now arrives as if it were happening live, one simulated day per
-   minute. All 90 days, and the last labels a week later, take about 97 minutes. For a day every six
-   seconds, put `REPLAY_SPEED=14400` in front of the second command.
+   minute. All 90 days, and the last labels a week later, take about 97 minutes. For a day every
+   twelve seconds, put `REPLAY_SPEED=7200` in front of the second command. Faster also works, but
+   then, or if the computer is very busy, the one-day numbers on the dashboard skip some purchases.
 
 7. Open the dashboard at <http://localhost:3000>. The live PR-AUC appears after about eight
    simulated days, because each label arrives a week after its purchase. The (i) next to every
@@ -75,6 +76,9 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
 8. Stop it with `docker compose down`. The next start continues where it stopped. To erase the
    stream and all predictions and begin again, use `docker compose down -v`. You need this after
    changing the data, and the worker refuses to start until you do.
+
+   If you ran an older version of this project, do it once as well: Redpanda reads its settings
+   only when it starts on an empty volume.
 
 ## How it works
 
@@ -98,7 +102,7 @@ Kafka here means Redpanda, a lighter server that speaks the same protocol.
 | Replay | `replay/transactions.py` | Sends the held-back purchases to Kafka in simulated time, and each label 7 days later |
 | Stream | `serving/worker.py` | Scores every purchase in Kafka and updates the card's history |
 | Store | `serving/card_store.py`, `serving/database.py` | Card history in Redis, predictions and labels in PostgreSQL |
-| Serve | `serving/app.py` | Scores one purchase on request, without changing anything |
+| Serve | `serving/app.py` | Scores one purchase on request, or returns the answer it already got in the stream |
 | Score | `training/metrics.py` | PR-AUC, and recall within a daily alert budget |
 | Monitor | `monitoring/monitor.py`, `monitoring/drift.py` | Measures live accuracy and drift for Prometheus |
 | Show | `deploy/` | Prometheus settings and the Grafana dashboard |
@@ -178,9 +182,12 @@ Test data was opened a second time to report this score, but the setting was cho
   and one worker reads it, so they are handled in order without locks. Every save also checks
   that nobody else has moved the position, so a worker that was paused and replaced cannot
   overwrite newer history. The API only reads, which makes retries safe.
-- **A bad event never stops the stream.** Broken or out-of-order events go to `rejected_events`
-  with the reason and the original bytes. One known gap: a purchase dated far in the future is
-  still accepted, and later ones on that card are then set aside as out of order.
+- **A bad event never stops the stream.** Broken or out-of-order purchases go to `rejected_events`
+  with the reason and the original bytes. So do purchases from the future, because every later one
+  on that card would look out of order. This check needs the time that the replay writes on its
+  messages, so a purchase from another sender passes it. A broken label is only logged, and stays in Kafka.
+- **Kafka refuses transactions.** Nothing here uses them, and their end markers leave gaps in the
+  numbering of the messages. To the worker, a gap looks like lost purchases.
 - **Any other failure stops the worker on purpose.** Docker restarts it, and it recovers the same
   way every time. There is no separate, rarely tested code path for errors.
 - **Kafka writes to disk before it confirms.** The Redpanda image comes with two shortcuts for
@@ -192,7 +199,7 @@ Test data was opened a second time to report this score, but the setting was cho
 ## Week 3 results
 
 At normal speed predictions arrive continuously. Half are stored within 0.13 seconds of the
-purchase entering Kafka, and 99% within 0.24 seconds, once the worker has started.
+purchase being sent, and 99% within 0.24 seconds, once the worker has started.
 
 ### Crash test
 
@@ -239,18 +246,23 @@ was scored, set aside or ignored as a repeat.
   accuracy is always a week old, and drift is the early warning in between.
 - **The replay sets the clock.** It writes its simulated time on every message. So the clock keeps
   running when the worker or the labels fall behind, and wrongly dated purchases cannot touch it.
-  The replay speed changes how often the monitor looks, but not what it sees.
+- **A wrong time is caught at once.** If all purchase times are five hours off, no drift number
+  moves, and the accuracy only falls a week later. So each message's own time is compared with the
+  time at which it was sent, and the model's input `hour` with the purchase's time.
 - **Rather no number than a misleading one.** PR-AUC covers 7 days, and only shows once 20 frauds
   are labelled. Over a single day it swung between 0.39 and 1.00 although nothing was wrong. When
-  labels, purchases or the database stop, the numbers disappear instead of freezing.
+  the replay, the labels, the worker or the database stop, the numbers disappear instead of
+  freezing. After a break, the monitor first reads all waiting labels, and only then measures.
 - **Missed frauds count as missed.** A purchase that was set aside has no score, so PR-AUC cannot
   see it. "Frauds caught" includes its fraud, and the dashboard counts such purchases, as well as
-  labels that are overdue.
-- **Drift ignores harmless growth.** What people buy depends on the hour, so a sudden rush at noon
+  labels that are overdue or carry a wrong time.
+- **The last label wins.** Banks correct their mistakes. The dashboard counts corrections, because
+  many at once mean that something is wrong with the labels.
+- **A busier hour is not drift.** What people buy depends on the hour, so a sudden rush at noon
   would look like drift. Every hour of the day therefore keeps its usual weight. Scores are only
   compared with those of the same model version, because a new one differs even when it is good.
 - **Drift looks closely at the highest amounts**, where most fraud is. With ten equal groups alone,
-  cutting off all amounts at 137 went unnoticed, although PR-AUC fell from 0.98 to 0.68.
+  cutting off all amounts at 137 went unnoticed, although it would push PR-AUC over the whole stream from 0.97 down to 0.23.
 - **Drift is measured with PSI, in a few lines of our own.** The current release of Evidently
   (0.7.23) does not run with pandas 3. Compared once with an older pandas, both gave the same
   result for merchant categories. For amounts that had risen by half, ours gave 0.24 and
@@ -260,13 +272,13 @@ was scored, set aside or ignored as a repeat.
 
 All 90 simulated days were replayed with no fault injected. This shows what normal looks like, which
 the alarm limits in week 7 will build on. The ranges come from looking every half hour of simulated
-time.
+time, including the first day.
 
 | Measure | Range without any fault |
 |---|---|
 | Live PR-AUC over 7 days | 0.90 to 1.00 |
 | Recall / precision over 7 days | 0.90 to 1.00 / 0.26 to 0.88 |
-| Drift over 1 day: amount, category, hour, distance, amount against the card's average | up to 0.02 |
+| Drift over 1 day: amount, category, distance, amount against the card's average | up to 0.03 |
 | Drift over 1 day: age / model scores | up to 0.05 / 0.08 |
 | Drift over 7 days: number of purchases in a day / spending in a day | up to 0.65 / 0.37 |
 | Drift over 7 days: all other card activity | up to 0.19 |
@@ -282,14 +294,25 @@ labels were complete and correct again, and neither ever paused for more than 5 
 activity jumps to 0.65. A rule like "retrain when drift passes 0.25" would fire. But the purchases
 themselves and the model's scores stay below 0.1, and live PR-AUC stays in its normal range.
 
-**The check reacts to faults, not to growth.** These changes were made to the real stream:
+**The check reacts to faults.** These changes were made to the real stream:
 
-| Change | Highest drift a day later |
+| Change | Drift of the changed input a day later |
 |---|---|
-| Ten times as many purchases (harmless) | 0.03 |
 | Amounts up by half, 20% of purchases in another category | 0.45 |
 | Amounts above 200 arrive ten times too high | 0.31 |
 | Amounts cut off at 137 | 0.33 |
+
+**Growth is only harmless if the customers stay the same kind.** Alarm limits have to allow for this:
+
+| Growth | Highest drift within three days |
+|---|---|
+| Ten times as many customers with the same habits and a known history | 0.03 |
+| The same customers buy twice as often | 0.08, in the scores |
+| The same customers buy five times as often | 0.18, in the scores |
+| Twice as many purchases, the extra ones on brand-new cards | 1.59, because a new card has no average yet |
+
+More normal purchases with the same number of frauds also lower PR-AUC and precision, even though the
+model has not changed. Recall stays the same.
 
 The data contains no fraud after 22 December, so live PR-AUC disappears at the end of the stream.
 

@@ -40,7 +40,7 @@ jobs:
       # The sample has too few purchases a day for the drift check, which the tests cover instead.
       - name: The dashboard gets an answer for every other number, including the live PR-AUC
         run: |
-          for _ in $(seq 15); do
+          for _ in $(seq 30); do
             python deploy/check_dashboard.py --skip drift_psi > answers.txt && break
             sleep 2
           done

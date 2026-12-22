@@ -1,23 +1,25 @@
 """The stream worker with real Redis and PostgreSQL. test_stream.py adds Kafka."""
 
 import json
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
 import pytest
+from prometheus_client import REGISTRY
 
 from chaoslab.features.card import FEATURES
-from chaoslab.serving.card_store import StalePositionError
 from chaoslab.serving.worker import Event, Worker
+from chaoslab.stream import StalePositionError
 
 
-def event(offset, partition=0, **changes):
+def event(offset, partition=0, sent_at=None, **changes):
     purchase = {
         "txn_id": f"n{offset}", "ts": "2030-01-01T12:00:00", "card": "new-card", "amount": 25.0,
         "category": "travel", "home_lat": 28.6, "home_long": 77.2, "merch_lat": 28.7,
         "merch_long": 77.1, "dob": "1990-01-01", **changes,
     }
-    return Event(partition, offset, json.dumps(purchase).encode())
+    return Event(partition, offset, json.dumps(purchase).encode(), sent_at)
 
 
 def counts_last_hour(query):
@@ -98,6 +100,52 @@ def test_purchase_older_than_the_cards_last_one_is_set_aside(worker, query):
     counts = worker.process([event(0), event(1, ts="2030-01-01T11:00:00")])
     assert counts == {"scored": 1, "out_of_order": 1}
     assert query("SELECT kafka_offset, reason FROM rejected_events") == [(1, "out_of_order")]
+
+
+def test_a_purchase_from_the_future_does_not_block_its_card(worker, query):
+    """Every later purchase on the card would be older than this one, and would be set aside."""
+    noon = datetime(2030, 1, 1, 12)
+    counts = worker.process([
+        event(0, sent_at=noon, ts="2031-01-01T12:00:00"),
+        event(1, sent_at=noon, ts="2030-01-01T12:00:00"),
+    ])
+    assert counts == {"scored": 1, "invalid": 1}
+    assert query("SELECT kafka_offset, detail FROM rejected_events") == [(0, "ts: in the future")]
+
+
+@pytest.mark.parametrize("wrong, sent_at", [
+    ("2031-01-01T12:00:00", datetime(2030, 1, 1, 12)),  # from the future
+    ("2030-01-01T10:00:00", None),  # older than the card's last purchase
+])
+@pytest.mark.parametrize("size", [1, 3])
+def test_a_corrected_copy_of_a_refused_purchase_is_scored_however_the_batches_fall(
+    worker, query, wrong, sent_at, size
+):
+    events = [
+        event(0, ts="2030-01-01T11:00:00"),
+        event(1, sent_at=sent_at, txn_id="same", ts=wrong),
+        event(2, txn_id="same", ts="2030-01-01T12:00:00"),
+    ]
+    for start in range(0, 3, size):
+        worker.process(events[start:start + size])
+    assert query("SELECT kafka_offset FROM predictions ORDER BY 1") == [(0,), (2,)]
+
+
+def test_purchases_whose_time_is_not_when_they_were_sent_are_counted(worker):
+    """A wrong time zone for example. Late ones are still scored, because late is possible."""
+
+    def wrong_times():
+        return REGISTRY.get_sample_value("chaoslab_wrong_time_total", {"topic": "transactions"})
+
+    before, sent = wrong_times(), datetime(2030, 1, 1, 17)
+    counts = worker.process([
+        event(0, sent_at=sent, ts="2030-01-01T12:00:00"),
+        event(1, sent_at=sent, ts="2030-01-01T16:59:00"),
+        event(2, sent_at=sent, ts="2030-01-01T22:00:00"),
+        event(3, ts="2030-01-01T17:00:00"),  # from someone else, so this cannot be checked
+    ])
+    assert counts == {"scored": 3, "invalid": 1}
+    assert wrong_times() == before + 2
 
 
 def test_position_moves_past_every_event_even_when_all_are_bad(worker):
