@@ -6,12 +6,10 @@ the replay speed changes how often it measures, but not what. Prometheus collect
     python -m chaoslab.monitoring.monitor
 """
 
-import json
 import logging
 import time
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import pandas as pd
 from confluent_kafka import KafkaException
@@ -24,6 +22,7 @@ from chaoslab import settings
 from chaoslab.monitoring.clock import SimulatedClock
 from chaoslab.monitoring.drift import drift, hour_weights
 from chaoslab.serving.database import Database
+from chaoslab.serving.releases import Release, last_trial
 from chaoslab.serving.schema import Label
 from chaoslab.stream import (
     LABEL_DELAY,
@@ -45,6 +44,9 @@ DAY = timedelta(days=1)
 # Seven days hold enough frauds for a steady PR-AUC. With fewer than 20, luck decides.
 LABEL_DAYS = 7
 MIN_FRAUDS = 20
+# Two versions are compared by their alerts. With fewer than 30, a healthy new version can look as
+# different from the champion as a broken one.
+MIN_ALERTS = 30
 
 # A single day shows quickly when the purchases themselves change. How often cards are used follows
 # the weekday and the season, so for that only a whole week is a fair comparison.
@@ -110,29 +112,45 @@ class LabelCollector:
         return all(stored.get(partition, -1) >= offset for partition, offset in offsets.items())
 
 
-def quality(labelled: pd.DataFrame, min_frauds: int = MIN_FRAUDS) -> dict[str, dict]:
-    """For each model version, the same scores as in training, but on live purchases."""
-    results = {}
-    for version, rows in labelled.dropna(subset="score").groupby("model_version"):
-        if rows["is_fraud"].sum() >= min_frauds:
-            results[version] = evaluate(
-                rows["is_fraud"].to_numpy(dtype=int), rows["score"].to_numpy(dtype=float),
-                rows["alert"].to_numpy(dtype=bool), rows["event_time"],
-            )
-    return results
+def scored_by(rows: pd.DataFrame, version: str) -> pd.DataFrame:
+    """Everything one version scored, with its own answers, whether or not they counted."""
+    answered = rows["model_version"] == version
+    watched = (rows["shadow_version"] == version) & rows["shadow_score"].notna()
+    own = rows[watched]
+    own = own.assign(score=own["shadow_score"], alert=own["shadow_alert"])
+    return pd.concat([part for part in (rows[answered], own) if len(part)] or [own]).sort_index()
 
 
-def measure(
-    database: Database, now: datetime | None, info: dict, reference: dict, silent: float = 0
-) -> list[Metric]:
-    """Everything known about the live model and its inputs at this moment of simulated time.
+def quality(rows: pd.DataFrame, min_frauds: int = MIN_FRAUDS) -> dict[str, float]:
+    """The same scores as in training, but on live purchases. Empty if there are too few frauds."""
+    if rows["is_fraud"].sum() < min_frauds:
+        return {}
+    return evaluate(
+        rows["is_fraud"].to_numpy(dtype=int), rows["score"].to_numpy(dtype=float),
+        rows["alert"].to_numpy(dtype=bool), rows["event_time"],
+    )
+
+
+def measure(database: Database, now: datetime | None, silent: float = 0) -> list[Metric]:
+    """Everything known about the live models and their inputs at this moment of simulated time.
 
     `silent` says for how many real seconds the replay has sent nothing.
     """
-    metrics = [_gauge(
-        "test_pr_auc", "PR-AUC on the test block, for comparison",
-        {(info["version"],): info["test_pr_auc"]}, "model_version",
-    )]
+    with database.snapshot() as release:
+        return _measure(database, release, now, silent) if release else []
+
+
+def _measure(database, release, now, silent) -> list[Metric]:
+    info, reference = database.facts(release.champion)
+    metrics = [
+        _gauge("release", "The number of the newest release, and what runs since then",
+               {(release.action, release.champion, release.canary or "none"): release.id},
+               "action", "champion", "canary"),
+        _gauge("canary_share", "Share of the purchases that the version on trial answers",
+               {(): release.share}),
+        _gauge("test_pr_auc", "PR-AUC on the test block, for comparison",
+               {(info["version"],): info["test_pr_auc"]}, "model_version"),
+    ]
     if now is None:
         return metrics
     clock = {(): pd.Timestamp(now).timestamp()}
@@ -143,7 +161,8 @@ def measure(
     if silent > STALE_AFTER:
         return metrics  # simulated time stands still, so all numbers below would look current forever
 
-    metrics += _accuracy(database.labelled(now - LABEL_DAYS * DAY, now), now)
+    labelled = database.labelled(now - LABEL_DAYS * DAY, now)
+    metrics += _accuracy(labelled, release.champion, now)
     # A label counts as overdue once it is a day late.
     due = now - LABEL_DELAY
     overdue = database.count_unlabelled(
@@ -156,7 +175,7 @@ def measure(
 
     recent = database.scored(now - max(DRIFT_INPUTS) * DAY - QUIET, now)
     last_day = recent[recent["event_time"] > now - DAY]
-    metrics += _volume(last_day, info["version"])
+    metrics += _volume(last_day, release)
     if len(last_day):
         # Compared with the purchase's own time, not with old data: missing hours or a busy evening
         # would look like drift, and a shifted hour would not.
@@ -165,13 +184,22 @@ def measure(
             "wrong_hour_share", "Purchases of the last day scored with a wrong hour", {(): wrong}
         ))
     if len(recent) and recent["event_time"].max() >= now - QUIET:
-        metrics.append(_drift(recent, info["version"], reference))
+        metrics.append(_drift(recent, release.champion, reference))
+
+    trial = last_trial(database.releases())
+    if trial:
+        ids = [step.id for step in trial]
+        metrics += _trial(
+            recent[recent["release_id"].isin(ids)], labelled[labelled["release_id"].isin(ids)],
+            trial[-1], running=release.canary is not None,
+        )
     return metrics
 
 
-def _accuracy(labelled: pd.DataFrame, now: datetime) -> list[Metric]:
+def _accuracy(labelled: pd.DataFrame, champion: str, now: datetime) -> list[Metric]:
+    """The champion on everything it scored, and what the platform as a whole caught."""
     window = f"the last {LABEL_DAYS} simulated days of labels"
-    live = quality(labelled)
+    live = quality(scored_by(labelled, champion))
     versions = labelled["model_version"].fillna(NEVER_SCORED)
     purchases = {NEVER_SCORED: 0, **labelled.groupby(versions).size()}
     frauds = {NEVER_SCORED: 0, **labelled.groupby(versions)["is_fraud"].sum()}
@@ -183,33 +211,67 @@ def _accuracy(labelled: pd.DataFrame, now: datetime) -> list[Metric]:
         _gauge("label_window_days", "Simulated days of labels so far, at most the whole window",
                {(): days}),
         *(_gauge(f"live_{name}", f"{description}, over {window}",
-                 {(version,): result[name] for version, result in live.items()}, "model_version")
+                 {(champion,): live[name]} if live else {}, "model_version")
           for name, description in (
-              ("pr_auc", "PR-AUC"),
-              ("recall", "Share of the frauds it scored that raised an alert"),
-              ("precision", "Share of alerts that were fraud"))),
+              ("pr_auc", "The champion's PR-AUC"),
+              ("recall", "Share of the frauds the champion scored that it would flag"),
+              ("precision", "Share of the champion's alerts that were fraud"))),
         _gauge("frauds_caught_share", f"Share of all frauds that raised an alert, over {window}",
                {(): caught / all_frauds} if all_frauds >= MIN_FRAUDS else {}),
-        _gauge("label_window_purchases", f"Purchases in {window}, by who scored them",
+        _gauge("label_window_purchases", f"Purchases in {window}, by who answered them",
                {(version,): count for version, count in purchases.items()}, "model_version"),
-        _gauge("label_window_frauds", f"Frauds in {window}, by who scored them",
+        _gauge("label_window_frauds", f"Frauds in {window}, by who answered them",
                {(version,): count for version, count in frauds.items()}, "model_version"),
     ]
 
 
-def _volume(last_day: pd.DataFrame, version: str) -> list[Metric]:
+def _volume(last_day: pd.DataFrame, release: Release) -> list[Metric]:
     by_version = last_day.groupby("model_version")["alert"]
-    purchases, alerts = {version: 0, **by_version.size()}, {version: 0, **by_version.sum()}
+    none = dict.fromkeys(filter(None, (release.champion, release.canary)), 0)
+    purchases, alerts = {**none, **by_version.size()}, {**none, **by_version.sum()}
     return [
-        _gauge("purchases_last_day", "Purchases scored in the last simulated day",
+        _gauge("purchases_last_day", "Purchases answered in the last simulated day",
                {(v,): count for v, count in purchases.items()}, "model_version"),
         _gauge("alerts_last_day", "Alerts raised in the last simulated day",
                {(v,): count for v, count in alerts.items()}, "model_version"),
     ]
 
 
-def _drift(recent: pd.DataFrame, version: str, reference: dict) -> Metric:
-    """Compare the newest purchases with the validation data.
+def _trial(recent: pd.DataFrame, labelled: pd.DataFrame, trial: Release, running: bool) -> list[Metric]:
+    """The version on trial against the champion, on the same purchases."""
+    metrics = []
+    if running:
+        failed = (recent["model_version"] == trial.champion) & recent["shadow_score"].isna()
+        both = recent[~failed]
+        old = scored_by(both, trial.champion)["alert"].astype(bool)
+        new = scored_by(both, trial.canary)["alert"].astype(bool)
+        flagged = {"both": (old & new).sum(), "champion": (old & ~new).sum(), "canary": (new & ~old).sum()}
+        either = sum(flagged.values())
+        metrics += [
+            _gauge("trial_purchases", "Purchases that both versions scored", {(): len(both)}),
+            _gauge("trial_failures", "Purchases that the version on trial failed to score",
+                   {(): failed.sum()}),
+            _gauge("trial_alerts", "Alerts that both versions, or only one of them, would raise",
+                   {(who,): count for who, count in flagged.items()}, "raised_by"),
+            _gauge("trial_agreement", "Of all purchases that either version flags, how many both flag",
+                   {(): flagged["both"] / either} if either >= MIN_ALERTS else {}),
+        ]
+    # Labels come a week late, so these go on after the trial is over and show who was right.
+    both = labelled[labelled["shadow_score"].notna()]
+    results = {
+        (role, version): quality(scored_by(both, version))
+        for role, version in (("champion", trial.champion), ("canary", trial.canary))
+    }
+    return [
+        *metrics,
+        _gauge("trial_pr_auc", "PR-AUC of both versions on the same purchases, as labels arrive",
+               {(role, version): result["pr_auc"] for (role, version), result in results.items() if result},
+               "role", "model_version"),
+    ]
+
+
+def _drift(recent: pd.DataFrame, champion: str, reference: dict) -> Metric:
+    """Compare the newest purchases and the champion's scores with the validation data.
 
     The windows end at the newest purchase, not at the clock. A worker that is a few hours behind
     would otherwise leave a gap, and the missing hours would look like drift.
@@ -221,12 +283,12 @@ def _drift(recent: pd.DataFrame, version: str, reference: dict) -> Metric:
         if days == 1:
             # Scores are only comparable with those of the same model. A new version that is just
             # as good still scores differently.
-            parts.append((rows[rows["model_version"] == version], ["score"], version))
-        for part, columns, scored_by in parts:
+            parts.append((scored_by(rows, champion), ["score"], champion))
+        for part, columns, model_version in parts:
             if _is_whole(part, days):
                 weights = hour_weights(reference, part["event_time"]) if days == 1 else None
                 for name, value in drift(reference, part[columns], weights).items():
-                    moved[name, f"{days}d", scored_by] = value
+                    moved[name, f"{days}d", model_version] = value
     return _gauge("drift_psi", "How far an input has moved from the validation data (PSI)",
                   moved, "feature", "window", "model_version")
 
@@ -262,14 +324,7 @@ class Results(Collector):
         return self._metrics
 
 
-def read_model(folder: Path) -> tuple[dict, dict]:
-    """The exported model's facts and its normal data."""
-    return tuple(json.loads((folder / f"{name}.json").read_text()) for name in ("info", "reference"))
-
-
-def step(
-    labels: LabelCollector, clock: SimulatedClock, results: Results, folder: Path, due: float
-) -> float:
+def step(labels: LabelCollector, clock: SimulatedClock, results: Results, due: float) -> float:
     """Store new labels, and measure if it is time. Returns when to measure next.
 
     It measures even if no label came, because missing labels are themselves worth noticing.
@@ -284,16 +339,14 @@ def step(
     while moment and not labels.has(moment.labels):
         labels.collect()
     now, silent = (moment.now, moment.silent) if moment else (None, 0)
-    # The model is read anew each time, because a release replaces it.
-    results.update(measure(labels.database, now, *read_model(folder), silent))
+    results.update(measure(labels.database, now, silent))
     return started + MEASURE_EVERY
 
 
 def main() -> None:
     """Run until stopped. Any failure ends the process, and Docker starts it again."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    folder, servers = Path(settings.MODEL_DIR), settings.KAFKA_SERVERS
-    database = Database(settings.DATABASE_URL)
+    servers, database = settings.KAFKA_SERVERS, Database(settings.DATABASE_URL, limit="60s")
     for topic in TOPICS:
         create_topic(servers, topic)
     labels = LabelCollector(servers, TOPICS.labels, database)
@@ -303,7 +356,7 @@ def main() -> None:
     log.info("measuring every %d seconds", MEASURE_EVERY)
 
     while True:
-        due = step(labels, clock, results, folder, due)
+        due = step(labels, clock, results, due)
 
 
 if __name__ == "__main__":

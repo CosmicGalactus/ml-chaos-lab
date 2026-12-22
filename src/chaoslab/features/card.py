@@ -39,11 +39,6 @@ class CardHistory:
     def __init__(self) -> None:
         self._cards: dict[str, _Card] = defaultdict(_Card)
 
-    def is_newer(self, txn: dict) -> bool:
-        """Whether this was made after everything known about its card."""
-        last_time = self._cards[txn["card"]].last_time
-        return np.isnan(last_time) or txn["ts"].timestamp() > last_time
-
     def features(self, txn: dict) -> dict:
         """All features for one transaction. Call this before `add`."""
         now, dob = txn["ts"].timestamp(), txn["dob"].timestamp()

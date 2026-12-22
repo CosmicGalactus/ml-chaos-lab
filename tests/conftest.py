@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import socket
 import uuid
 
@@ -10,6 +11,7 @@ import redis
 import yaml
 from confluent_kafka.admin import AdminClient
 
+from chaoslab.config import load_config
 from chaoslab.data.load import load_raw
 from chaoslab.data.prepare import prepare
 from chaoslab.data.sample import write_sample
@@ -17,7 +19,8 @@ from chaoslab.data.validate import clean
 from chaoslab.features.card import build_features
 from chaoslab.serving.card_store import CardStore
 from chaoslab.serving.database import Database
-from chaoslab.serving.export import export
+from chaoslab.serving.export import build
+from chaoslab.serving.releases import Releases
 from chaoslab.serving.scorer import Scorer
 from chaoslab.serving.worker import Worker
 from chaoslab.stream import Topics, create_topic
@@ -61,10 +64,37 @@ def run(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def bundle(run):
-    """The exported champion, as the API and the worker receive it."""
-    out = run["root"] / "bundle"
-    export(run["config"], out)
-    return out
+    """The exported champion, version 1."""
+    return build(load_config(run["config"]))
+
+
+@pytest.fixture(scope="session")
+def scorer(bundle):
+    return Scorer.open(bundle)
+
+
+@pytest.fixture(scope="session")
+def bad_candidate(run, tmp_path_factory):
+    """A copy of the registry in which version 3, trained on shuffled labels, is the candidate."""
+    root = tmp_path_factory.mktemp("bad")
+    shutil.copy(run["root"] / "mlflow.db", root / "mlflow.db")
+    config = {**yaml.safe_load(run["config"].read_text()), "tracking_uri": f"sqlite:///{root}/mlflow.db"}
+    (root / "config.yaml").write_text(yaml.safe_dump(config))
+    train(root / "config.yaml", shuffle_labels=True)
+    return root
+
+
+@pytest.fixture
+def lab(bad_candidate, tmp_path):
+    """The configuration of a registry that a test may change."""
+    shutil.copy(bad_candidate / "mlflow.db", tmp_path / "mlflow.db")
+    config = load_config(bad_candidate / "config.yaml")
+    return {**config, "tracking_uri": f"sqlite:///{tmp_path}/mlflow.db"}
+
+
+def as_version(bundle, version, **info):
+    """The same model under another number, as if it had been trained again."""
+    return bundle._replace(info={**bundle.info, "version": version, "run_id": f"run-{version}", **info})
 
 
 @pytest.fixture(scope="session")
@@ -123,8 +153,21 @@ def database_url():
 
 
 @pytest.fixture
-def worker(bundle, cards, database_url):
-    return Worker(Scorer.load(bundle), cards, Database(database_url))
+def database(database_url):
+    return Database(database_url)
+
+
+@pytest.fixture
+def releases(database, database_url):
+    """The release log of a platform that has not started yet."""
+    return Releases(database_url)
+
+
+@pytest.fixture
+def worker(bundle, cards, database, releases):
+    """A platform that has just started with version 1."""
+    releases.start(bundle)
+    return Worker(cards, database)
 
 
 @pytest.fixture

@@ -22,28 +22,21 @@ jobs:
       - run: python -m chaoslab.data.prepare --config configs/sample.yaml
       - run: python -m chaoslab.training.train --config configs/sample.yaml
       - run: python -m chaoslab.serving.export --config configs/sample.yaml
-      # The whole platform, replaying one simulated day per second.
+      - name: Train a useless model to practise with
+        run: python -m chaoslab.training.train --config configs/sample.yaml --shuffle-labels
+      # The whole platform, replaying one simulated day in twelve seconds.
       - run: docker compose up --build -d --wait
-        env: {DATASET: sample, REPLAY_SPEED: 86400}
+        env: {DATASET: sample, REPLAY_SPEED: 7200}
       - run: curl -fsS http://localhost:8000/health
-      - name: Every purchase gets a prediction, and its label a week later
-        run: |
-          expected=$(python -c "import pyarrow.parquet as pq; print(pq.read_metadata('data/processed/sample/stream.parquet').num_rows)")
-          count='SELECT (SELECT count(*) FROM predictions), (SELECT count(*) FROM labels)'
-          for _ in $(seq 60); do
-            stored=$(docker compose exec -T postgres psql -U chaoslab -tAc "$count" || true)
-            echo "predictions|labels: $stored, expected: $expected"
-            [ "$stored" = "$expected|$expected" ] && exit 0
-            sleep 2
-          done
-          exit 1
-      # The sample has too few purchases a day for the drift check, which the tests cover instead.
+      - name: A bad model is replaced by one command, and no purchase or label is lost
+        run: python deploy/drill.py --config configs/sample.yaml
+      # The sample is too small for the drift check and for accuracy within the trial. Tests cover both.
       - name: The dashboard gets an answer for every other number, including the live PR-AUC
         run: |
           for _ in $(seq 30); do
-            python deploy/check_dashboard.py --skip drift_psi > answers.txt && break
+            python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc > answers.txt && break
             sleep 2
           done
-          python deploy/check_dashboard.py --skip drift_psi
+          python deploy/check_dashboard.py --skip drift_psi --skip trial_pr_auc
       - run: docker compose logs --tail 60
         if: failure()

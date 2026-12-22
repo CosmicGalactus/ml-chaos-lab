@@ -1,6 +1,8 @@
 """Train two models, keep the better one, and register it in MLflow.
 
     python -m chaoslab.training.train --config configs/sample.yaml
+
+With --shuffle-labels it trains a useless model on purpose, to practise replacing a bad release.
 """
 
 import argparse
@@ -67,10 +69,16 @@ def _score(model: Pipeline, block: pd.DataFrame) -> np.ndarray:
     return model.predict_proba(block[FEATURES])[:, 1]
 
 
-def train(config_path: str | Path) -> dict:
+def train(config_path: str | Path, shuffle_labels: bool = False) -> dict:
     config = load_config(config_path)
     folder = Path(config["processed_dir"])
     blocks = {b: pd.read_parquet(folder / f"{b}.parquet") for b in ("train", "valid", "test")}
+    if shuffle_labels:
+        # Validation too: it decides when training stops, and would still teach the model a little.
+        # The test block stays true, so its score in the registry shows how bad the model is.
+        for block in ("train", "valid"):
+            mixed = np.random.default_rng(0).permutation(blocks[block]["is_fraud"])
+            blocks[block] = blocks[block].assign(is_fraud=mixed)
     valid, test = blocks["valid"], blocks["test"]
 
     # Each config gets its own experiment and registry name, so a model trained on
@@ -80,6 +88,8 @@ def train(config_path: str | Path) -> dict:
     if mlflow.get_experiment_by_name(name) is None:
         mlflow.create_experiment(name, Path(config["artifact_dir"]).resolve().as_uri())
     mlflow.set_experiment(name)
+    if shuffle_labels and _champion(name) is None:
+        raise RuntimeError("Train a normal model first. The very first one becomes the champion.")
 
     fitted = {}
     for model_name, fit in MODELS.items():
@@ -90,7 +100,10 @@ def train(config_path: str | Path) -> dict:
             result = evaluate(
                 valid["is_fraud"], valid_scores, valid_scores >= threshold, valid["ts"]
             )
-            mlflow.log_params({"model": model_name, "alerts_per_day": config["alerts_per_day"]})
+            mlflow.log_params({
+                "model": model_name, "alerts_per_day": config["alerts_per_day"],
+                "shuffled_labels": shuffle_labels,
+            })
             mlflow.log_metrics({f"valid_{k}": v for k, v in result.items()})
             fitted[model_name] = (model, threshold, result["pr_auc"], run.info.run_id)
 
@@ -119,17 +132,21 @@ def train(config_path: str | Path) -> dict:
 
 def _set_alias(name: str, version: str) -> str:
     """The first model becomes champion. Later ones wait as candidate until a gate promotes them."""
-    client = mlflow.MlflowClient()
-    try:
-        client.get_model_version_by_alias(name, "champion")
-        alias = "candidate"
-    except MlflowException:
-        alias = "champion"
-    client.set_registered_model_alias(name, alias, version)
+    alias = "candidate" if _champion(name) else "champion"
+    mlflow.MlflowClient().set_registered_model_alias(name, alias, version)
     return alias
+
+
+def _champion(name: str) -> str | None:
+    try:
+        return mlflow.MlflowClient().get_model_version_by_alias(name, "champion").version
+    except MlflowException:
+        return None
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
-    print(json.dumps(train(parser.parse_args().config), indent=2))
+    parser.add_argument("--shuffle-labels", action="store_true")
+    args = parser.parse_args()
+    print(json.dumps(train(args.config, args.shuffle_labels), indent=2))

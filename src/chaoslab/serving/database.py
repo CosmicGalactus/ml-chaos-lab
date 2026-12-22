@@ -3,19 +3,50 @@
 import itertools
 import math
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import NamedTuple
 
 import pandas as pd
-import psycopg
-import psycopg.rows
 from psycopg.types.json import Jsonb
 
 from chaoslab.features.card import FEATURES
+from chaoslab.serving.bundle import Bundle
+from chaoslab.serving.releases import (
+    WORKER_LIMIT,
+    Release,
+    connect,
+    history,
+    load_model,
+    newest,
+)
 from chaoslab.serving.schema import Label
 from chaoslab.stream import StalePositionError
 
 SCHEMA = """
+-- Every version the platform ever ran, so that it can go back to one without MLflow.
+CREATE TABLE IF NOT EXISTS models (
+    version         text PRIMARY KEY,
+    info            jsonb NOT NULL,
+    reference       jsonb NOT NULL,
+    model           bytea NOT NULL,
+    stored_at       timestamptz NOT NULL DEFAULT now()
+);
+
+-- What runs, and what ran before. The newest row counts, and rows are never changed.
+CREATE TABLE IF NOT EXISTS releases (
+    id              integer PRIMARY KEY,
+    action          text NOT NULL CHECK (action IN ('start', 'canary', 'promote', 'rollback')),
+    version         text NOT NULL,    -- no foreign key: a version can be refused before it arrives
+    champion        text NOT NULL REFERENCES models,
+    canary          text REFERENCES models CHECK (canary <> champion),
+    share           double precision NOT NULL CHECK (share BETWEEN 0 AND 0.5),
+    reason          text NOT NULL,
+    made_at         timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK (canary IS NOT NULL OR share = 0)
+);
+
 CREATE TABLE IF NOT EXISTS predictions (
     txn_id          text PRIMARY KEY,
     card            text NOT NULL,
@@ -23,13 +54,19 @@ CREATE TABLE IF NOT EXISTS predictions (
     features        jsonb NOT NULL,        -- what the model saw; the list varies by version
     score           double precision NOT NULL CHECK (score BETWEEN 0 AND 1),
     alert           boolean NOT NULL,
-    model_version   text NOT NULL,
+    model_version   text NOT NULL,         -- whose answer counted
+    shadow_version  text,                  -- the other version, while one is on trial
+    shadow_score    double precision CHECK (shadow_score BETWEEN 0 AND 1),    -- empty: it failed
+    shadow_alert    boolean,
+    release_id      integer NOT NULL REFERENCES releases,
     kafka_partition integer NOT NULL,
     kafka_offset    bigint NOT NULL,
-    scored_at       timestamptz NOT NULL DEFAULT now(),    -- real clock
+    -- Real clock. Not now(), which is the start of the transaction and may be before the release.
+    scored_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
     UNIQUE (kafka_partition, kafka_offset)    -- one message, at most one prediction
 );
 CREATE INDEX IF NOT EXISTS predictions_event_time ON predictions (event_time);
+CREATE INDEX IF NOT EXISTS predictions_release ON predictions (release_id);
 
 -- No foreign key: a purchase that was set aside has no prediction, but it still gets its label.
 CREATE TABLE IF NOT EXISTS labels (
@@ -58,6 +95,12 @@ CREATE TABLE IF NOT EXISTS rejected_events (
 """
 
 
+# Who answered a purchase and how, for everything that measures the models.
+ANSWER = [
+    "score", "alert", "model_version", "shadow_version", "shadow_score", "shadow_alert", "release_id",
+]
+
+
 class Prediction(NamedTuple):
     txn_id: str
     card: str
@@ -66,6 +109,10 @@ class Prediction(NamedTuple):
     score: float
     alert: bool
     model_version: str
+    shadow_version: str | None
+    shadow_score: float | None
+    shadow_alert: bool | None
+    release_id: int
     kafka_partition: int
     kafka_offset: int
 
@@ -78,21 +125,42 @@ class Rejection(NamedTuple):
     payload: bytes
 
 
-def find_prediction(url: str, txn_id: str) -> dict | None:
-    """The stored answer for one purchase, if there is one."""
-    with psycopg.connect(url, connect_timeout=2, row_factory=psycopg.rows.dict_row) as connection:
-        return connection.execute(
-            "SELECT txn_id, score, alert, model_version FROM predictions WHERE txn_id = %s", [txn_id]
-        ).fetchone()
-
-
 class Database:
-    def __init__(self, url: str) -> None:
-        self._connection = psycopg.connect(url, autocommit=True, connect_timeout=5)
+    def __init__(self, url: str, limit: str = WORKER_LIMIT) -> None:
+        self._connection = connect(url, limit)
+        self._connection.autocommit = True
         with self._connection.transaction():
             # Several programs may start at once, and creating the same table twice fails.
             self._connection.execute("SELECT pg_advisory_xact_lock(1)")
             self._connection.execute(SCHEMA)
+
+    @contextmanager
+    def batch(self) -> Iterator[Release]:
+        """One transaction from reading the release to storing the answers that it gave.
+
+        Several workers can do this at once, but no release can happen meanwhile.
+        """
+        with self._connection.transaction():
+            self._connection.execute("LOCK TABLE releases IN SHARE MODE")
+            yield newest(self._connection)
+
+    @contextmanager
+    def snapshot(self) -> Iterator[Release | None]:
+        """Everything read inside belongs to the same moment, whatever others store meanwhile."""
+        with self._connection.transaction():
+            self._connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield newest(self._connection)
+
+    def model(self, version: str) -> Bundle:
+        return load_model(self._connection, version)
+
+    def facts(self, version: str) -> tuple[dict, dict]:
+        """A version's facts and its normal data, without the model itself."""
+        query = "SELECT info, reference FROM models WHERE version = %s"
+        return self._connection.execute(query, [version]).fetchone()
+
+    def releases(self) -> list[Release]:
+        return history(self._connection)
 
     def find(self, txn_ids: list[str]) -> dict[str, tuple[int, int]]:
         """Which of these are already stored, and which (partition, offset) each came from."""
@@ -107,7 +175,8 @@ class Database:
         with self._connection.transaction(), self._connection.cursor() as cursor:
             cursor.executemany(
                 f"INSERT INTO predictions ({', '.join(Prediction._fields)})"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (txn_id) DO NOTHING",
+                f" VALUES ({', '.join(['%s'] * len(Prediction._fields))})"
+                " ON CONFLICT (txn_id) DO NOTHING",
                 [p._replace(features=_json(p.features)) for p in predictions],
             )
             cursor.executemany(
@@ -174,7 +243,7 @@ class Database:
 
         It is read in pieces. A whole week as Python objects would take four times the memory.
         """
-        plain, pieces = ["event_time", "score", "alert", "model_version"], []
+        plain, pieces = ["event_time", *ANSWER], []
         with self._connection.cursor() as cursor:
             rows = cursor.stream(
                 f"SELECT {', '.join(plain)}, features FROM predictions"
@@ -192,7 +261,7 @@ class Database:
     def labelled(self, after: datetime, until: datetime) -> pd.DataFrame:
         """Purchases whose label became known in that time, whether they were scored or not."""
         return self._table(
-            "SELECT is_fraud, known_at, event_time, score, alert, model_version"
+            f"SELECT is_fraud, known_at, event_time, {', '.join(ANSWER)}"
             " FROM labels LEFT JOIN predictions USING (txn_id)"
             " WHERE known_at > %s AND known_at <= %s",
             [after, until],

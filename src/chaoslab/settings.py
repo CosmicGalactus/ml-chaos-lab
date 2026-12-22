@@ -11,7 +11,8 @@ REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://chaoslab:chaoslab@127.0.0.1:5432/chaoslab"
 )
-MODEL_DIR = os.environ.get("MODEL_DIR", "models/serving")
+# The model that a fresh platform starts with. Later ones come from PostgreSQL.
+CHAMPION_FILE = os.environ.get("CHAMPION_FILE", "models/serving/champion.zip")
 DATA_DIR = os.environ.get("DATA_DIR", "data/processed/real")
 REPLAY_SPEED = float(os.environ.get("REPLAY_SPEED", "1440"))  # one simulated day per minute
 # Where Prometheus reads the metrics. Each container opens it to its own private network only.
