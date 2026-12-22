@@ -3,7 +3,7 @@
 import socket
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
-from typing import NamedTuple, TypeVar
+from typing import NamedTuple
 
 from confluent_kafka import (
     OFFSET_BEGINNING,
@@ -27,8 +27,6 @@ TIME_TOLERANCE = timedelta(minutes=30)
 WRONG_TIME = Counter(
     "chaoslab_wrong_time_total", "Messages whose own time is not when they were sent", ["topic"]
 )
-
-T = TypeVar("T")
 
 
 class Topics(NamedTuple):
@@ -103,7 +101,7 @@ def open_viewer(servers: str, name: str) -> Consumer:
     })
 
 
-def newest(
+def newest[T](
     viewer: Consumer, topic: str, partition: int, read: Callable[[Message], T | None]
 ) -> T | None:
     """What `read` makes of the newest message that it accepts, or None if it accepts none.
