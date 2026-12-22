@@ -2,6 +2,7 @@
 
 import json
 import time
+import uuid
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -118,6 +119,61 @@ def test_a_restarted_replay_goes_on_at_the_newest_time_it_reached(topics, stream
     replay(stream, SERVERS, topics, FAST)
     last_label = pd.read_parquet(stream)["ts"].iloc[299] + LABEL_DELAY
     assert timedelta(0) <= last_label - starts[0] < timedelta(hours=12)
+
+
+DAMAGED = {
+    "a copy with a broken body": (b'{"amount": "x"}', replay_headers(datetime(2020, 10, 9))),
+    "a copy without a body": (None, replay_headers(datetime(2020, 10, 9))),
+    "an unreadable time": (b"{}", [("sender", b"replay"), ("simulated_time", b"soon")]),
+    "a time with a zone": (b"{}", [("sender", b"replay"), ("simulated_time", b"2020-10-09T00:00:00+05:30")]),
+    "no time": (b"{}", [("sender", b"replay")]),
+}
+
+
+@pytest.mark.parametrize("value, headers", DAMAGED.values(), ids=DAMAGED)
+def test_a_damaged_message_does_not_keep_the_replay_from_continuing(
+    topics, stream, tmp_path, value, headers
+):
+    pd.read_parquet(stream).head(300).to_parquet(tmp_path / "part.parquet")
+    send(tmp_path / "part.parquet", topics)
+    other = Producer({"bootstrap.servers": SERVERS})
+    for topic in topics:
+        for partition in range(PARTITIONS):
+            other.produce(topic, value, partition=partition, headers=headers)
+    other.flush(10)
+    everything = len(pd.read_parquet(stream))
+    assert everything - 300 <= send(stream, topics) < everything
+
+
+def test_a_replay_buried_under_foreign_messages_still_knows_the_time(topics, stream, tmp_path):
+    """One partition full of someone else's messages must not turn the clock back to the first day."""
+    pd.read_parquet(stream).head(300).to_parquet(tmp_path / "part.parquet")
+    send(tmp_path / "part.parquet", topics)
+    other = Producer({"bootstrap.servers": SERVERS})
+    for _ in range(1_500):
+        other.produce(topics.transactions, b"{}", partition=1)
+    other.flush(10)
+    assert len(pd.read_parquet(stream)) - 300 <= send(stream, topics) < len(pd.read_parquet(stream))
+
+
+def test_the_replay_knows_the_time_even_if_one_partition_has_nothing_from_it(topics, stream, monkeypatch):
+    """That happens when it stops right after the start. Everything is sent again, but at once."""
+    producer, starts = Producer({"bootstrap.servers": SERVERS}), []
+    event = json.dumps({"ts": "2020-10-05T00:00:00", "txn_id": "a"}).encode()
+    producer.produce(topics.transactions, event, partition=0, headers=replay_headers(datetime(2020, 10, 5)))
+    producer.flush(10)
+    monkeypatch.setattr("chaoslab.replay.transactions.paced",
+                        lambda messages, speed, start: starts.append(start) or iter(()))
+    replay(stream, SERVERS, topics, FAST)
+    assert starts == [datetime(2020, 10, 5)]
+
+
+def test_kafka_refuses_transactions(topics):
+    """Their end markers take up offsets without being messages. To the worker, such a gap looks
+    like lost purchases, so it would stop for good."""
+    other = Producer({"bootstrap.servers": SERVERS, "transactional.id": uuid.uuid4().hex})
+    with pytest.raises(KafkaException):
+        other.init_transactions(3)
 
 
 def test_nothing_is_sent_again_once_the_stream_is_complete(worker, topics, stream, offline):

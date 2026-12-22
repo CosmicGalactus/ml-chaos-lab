@@ -18,9 +18,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pyarrow.parquet as pq
-from confluent_kafka import Consumer, KafkaException, Message, Producer
+from confluent_kafka import KafkaException, Message, Producer
 
 from chaoslab import settings
+from chaoslab.monitoring.clock import SimulatedClock
 from chaoslab.stream import (
     LABEL_DELAY,
     PARTITIONS,
@@ -28,12 +29,11 @@ from chaoslab.stream import (
     Topics,
     create_topic,
     is_from_replay,
-    newest_messages,
+    newest,
     open_viewer,
+    parse_time,
     replay_headers,
 )
-
-LOOK_BACK = 1_000
 
 log = logging.getLogger("replay")
 
@@ -120,28 +120,26 @@ def last_delivered(servers: str, topic: str) -> tuple[str, str] | None:
     never skip one.
 
     Only the replay's own messages count, since anyone else's could be broken or misdated. If a
-    partition has none among its newest ones, everything is sent again, which is slow but safe.
+    partition has none, everything is sent again, which is slow but safe.
     """
     viewer = open_viewer(servers, "replay-resume")
     try:
-        ends = []
-        for partition in range(PARTITIONS):
-            newest = _newest_own_message(viewer, topic, partition)
-            if newest is None:
-                return None
-            event = json.loads(newest.value())
-            ends.append((event["ts"], event["txn_id"]))
-        return min(ends)
+        ends = [newest(viewer, topic, partition, _time_and_id) for partition in range(PARTITIONS)]
+        return None if None in ends else min(ends)
     finally:
         viewer.close()
 
 
-def _newest_own_message(viewer: Consumer, topic: str, partition: int) -> Message | None:
-    newest = None
-    for message in newest_messages(viewer, topic, partition, LOOK_BACK):
-        if is_from_replay(message):
-            newest = message
-    return newest
+def _time_and_id(message: Message) -> tuple[str, str] | None:
+    """None for messages from others, and for damaged copies of our own."""
+    if not is_from_replay(message):
+        return None
+    try:
+        event = json.loads(message.value())
+        time, txn_id = parse_time(event["ts"]), event["txn_id"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (time.isoformat(), txn_id) if time and isinstance(txn_id, str) else None
 
 
 def replay(
@@ -157,7 +155,7 @@ def replay(
     after = {topic: last_delivered(servers, topic) for topic in topics}
     # The simulated time goes on from the newest message. Without this, old labels that are sent
     # again would turn the clock back a week.
-    start = max((datetime.fromisoformat(ts) for ts, _ in filter(None, after.values())), default=None)
+    start = SimulatedClock(servers, topics).now()
     log.info("starting %s", f"at {start}" if start else "from the beginning")
 
     failures = []

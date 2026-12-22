@@ -3,7 +3,7 @@
 import socket
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 from confluent_kafka import (
     OFFSET_BEGINNING,
@@ -20,6 +20,8 @@ from confluent_kafka.admin import AdminClient, NewTopic
 PARTITIONS = 3
 
 LABEL_DELAY = timedelta(days=7)
+
+T = TypeVar("T")
 
 
 class Topics(NamedTuple):
@@ -84,18 +86,36 @@ def open_viewer(servers: str, name: str) -> Consumer:
     })
 
 
-def newest_messages(viewer: Consumer, topic: str, partition: int, count: int) -> Iterator[Message]:
-    """The last messages of a partition, oldest first."""
-    _, end = viewer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
-    position = max(0, end - count)
-    viewer.assign([TopicPartition(topic, partition, position)])
-    while position < end:
+def newest(
+    viewer: Consumer, topic: str, partition: int, read: Callable[[Message], T | None]
+) -> T | None:
+    """What `read` makes of the newest message that it accepts, or None if it accepts none.
+
+    Usually that is the very last one. But others may write here too, so this looks back ever
+    further until one turns up.
+    """
+    start, end = viewer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
+    count = 100
+    while end > start:
+        first, found = max(start, end - count), None
+        for message in _messages(viewer, topic, partition, first, end):
+            result = read(message)
+            found = found if result is None else result
+        if found is not None:
+            return found
+        end, count = first, count * 10
+    return None
+
+
+def _messages(viewer, topic, partition, first, end) -> Iterator[Message]:
+    viewer.assign([TopicPartition(topic, partition, first)])
+    while first < end:
         message = viewer.poll(10)
         if message is None:
             raise TimeoutError(f"Could not read the end of {topic}, partition {partition}")
         if message.error():
             raise KafkaException(message.error())
-        position = message.offset() + 1
+        first = message.offset() + 1
         yield message
 
 
@@ -105,10 +125,25 @@ def replay_headers(simulated_time: datetime) -> list[tuple[str, bytes]]:
 
 
 def is_from_replay(message: Message) -> bool:
-    return ("sender", b"replay") in (message.headers() or [])
+    return _headers(message).get("sender") == b"replay"
 
 
 def replay_time(message: Message) -> datetime | None:
     """The simulated time at which the replay sent this, or None if it came from elsewhere."""
-    time = dict(message.headers() or []).get("simulated_time")
-    return datetime.fromisoformat(time.decode()) if time and is_from_replay(message) else None
+    return parse_time(_headers(message).get("simulated_time")) if is_from_replay(message) else None
+
+
+def parse_time(text: str | bytes | None) -> datetime | None:
+    """A simulated time, or None if this is not one. Simulated times never have a zone."""
+    try:
+        time = datetime.fromisoformat(text.decode() if isinstance(text, bytes) else text)
+    except (TypeError, ValueError):
+        return None
+    return None if time.tzinfo else time
+
+
+def _headers(message: Message) -> dict[str, bytes | None]:
+    try:
+        return dict(message.headers() or [])
+    except UnicodeDecodeError:  # the replay never writes such a header, so it is someone else's
+        return {}

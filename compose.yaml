@@ -169,10 +169,16 @@ services:
 
 configs:
   redpanda:
-    # Write to disk before confirming a message. By default Redpanda confirms first, and a crash
-    # can then lose messages the sender believes are safe.
+    # 1. Write to disk before confirming a message. By default Redpanda confirms first, and a crash
+    #    can then lose messages the sender believes are safe.
+    # 2. Refuse transactions. Nothing here uses them, and their end markers leave gaps in the
+    #    offsets, which look like lost purchases to the worker.
+    # 3. Keep going until 1 GB of disk space is left. The default of 5 GB is meant for servers.
+    # Redpanda reads this only when it starts for the first time, on an empty volume.
     content: |
       write_caching_default: "false"
+      enable_transactions: false
+      storage_min_free_bytes: 1073741824
 
 volumes:
   redpanda:
