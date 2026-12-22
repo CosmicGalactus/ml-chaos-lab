@@ -20,7 +20,7 @@ from chaoslab.serving.database import Database
 from chaoslab.serving.export import export
 from chaoslab.serving.scorer import Scorer
 from chaoslab.serving.worker import Worker
-from chaoslab.stream import create_topic
+from chaoslab.stream import Topics, create_topic
 from chaoslab.training.train import train
 
 KAFKA = "127.0.0.1:19092"
@@ -137,11 +137,14 @@ def query(database_url):
 
 
 @pytest.fixture
-def topic():
-    """A throwaway topic, deleted afterwards."""
+def topics():
+    """Throwaway topics, deleted afterwards."""
     need("Redpanda", 19092)
     name = f"test-{uuid.uuid4().hex[:12]}"
-    create_topic(KAFKA, name)
-    yield name
+    topics = Topics(name, f"{name}-labels")
+    for topic in topics:
+        create_topic(KAFKA, topic)
+    yield topics
     admin = AdminClient({"bootstrap.servers": KAFKA})
-    admin.delete_topics([name])[name].result(10)
+    for deleted in admin.delete_topics(list(topics)).values():
+        deleted.result(10)

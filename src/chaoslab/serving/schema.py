@@ -1,4 +1,4 @@
-"""What a valid transaction looks like, for the API and the stream alike."""
+"""What valid events look like, for the API and the streams alike."""
 
 from datetime import date
 from typing import Annotated
@@ -34,3 +34,11 @@ class Transaction(BaseModel):
         computer's own time zone and shift every hour-based feature.
         """
         return {**self.model_dump(), "ts": pd.Timestamp(self.ts), "dob": pd.Timestamp(self.dob)}
+
+
+class Label(BaseModel):
+    """What the bank learns about a purchase later on."""
+
+    txn_id: Text
+    is_fraud: bool
+    ts: NaiveDatetime  # when it became known, not when the purchase was made

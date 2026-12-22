@@ -1,18 +1,38 @@
-"""The Kafka topic that carries transactions, shared by the replay and the worker."""
+"""The Kafka topics and how to read them, shared by everything that sends or reads events."""
 
-from confluent_kafka import KafkaError, KafkaException
+import socket
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
+from typing import NamedTuple
+
+from confluent_kafka import (
+    OFFSET_BEGINNING,
+    Consumer,
+    KafkaError,
+    KafkaException,
+    Message,
+    TopicPartition,
+)
 from confluent_kafka.admin import AdminClient, NewTopic
-
-TOPIC = "transactions"
 
 # Purchases on one card always share a partition, so they stay in order. Up to this many
 # workers could split the cards between them.
 PARTITIONS = 3
 
+LABEL_DELAY = timedelta(days=7)
 
-def create_topic(servers: str, topic: str = TOPIC) -> None:
+
+class Topics(NamedTuple):
+    transactions: str = "transactions"
+    labels: str = "labels"  # whether each purchase was fraud, which is known a week later
+
+
+TOPICS = Topics()
+
+
+def create_topic(servers: str, topic: str) -> None:
     """Create the topic unless it already exists."""
-    # Keep events forever: if Redis is ever lost, reading them again rebuilds the history.
+    # Keep events forever: if Redis or PostgreSQL is ever lost, reading them again rebuilds it.
     new = NewTopic(topic, PARTITIONS, replication_factor=1, config={"retention.ms": "-1"})
     admin = AdminClient({"bootstrap.servers": servers})  # must outlive the request below
     try:
@@ -20,3 +40,75 @@ def create_topic(servers: str, topic: str = TOPIC) -> None:
     except KafkaException as error:
         if error.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
             raise
+
+
+def open_consumer(
+    servers: str, topic: str, reader: str, last_offset: Callable[[int], int | None]
+) -> Consumer:
+    """Read a topic from wherever the reader's saved results end.
+
+    `last_offset` tells, per partition, the last event those results include. It is stored together
+    with them, so the two can never disagree, whatever crashes or is erased.
+    """
+
+    def start_after_saved_results(consumer, partitions) -> None:
+        for partition in partitions:
+            saved = last_offset(partition.partition)
+            partition.offset = OFFSET_BEGINNING if saved is None else saved + 1
+        consumer.assign(partitions)
+
+    consumer = Consumer({
+        "bootstrap.servers": servers,
+        "group.id": f"{topic}-{reader}",
+        # A restarted program keeps its name, so Kafka gives it its partitions back at once. If
+        # one is gone for good, the others take over its partitions after ten seconds.
+        "group.instance.id": socket.gethostname(),
+        "session.timeout.ms": 10_000,
+        "enable.auto.commit": False,
+        # If the saved position is not in the topic, stop. Starting over quietly would mix two
+        # different streams.
+        "auto.offset.reset": "error",
+    })
+    consumer.subscribe([topic], on_assign=start_after_saved_results)
+    return consumer
+
+
+def open_viewer(servers: str, name: str) -> Consumer:
+    """For a quick look at the topics. It leaves no trace, so it cannot pass for a real reader."""
+    return Consumer({
+        "bootstrap.servers": servers,
+        "group.id": name,
+        "enable.auto.commit": False,
+        # At the end of a partition Kafka would otherwise wait half a second for something new.
+        "fetch.wait.max.ms": 10,
+    })
+
+
+def newest_messages(viewer: Consumer, topic: str, partition: int, count: int) -> Iterator[Message]:
+    """The last messages of a partition, oldest first."""
+    _, end = viewer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
+    position = max(0, end - count)
+    viewer.assign([TopicPartition(topic, partition, position)])
+    while position < end:
+        message = viewer.poll(10)
+        if message is None:
+            raise TimeoutError(f"Could not read the end of {topic}, partition {partition}")
+        if message.error():
+            raise KafkaException(message.error())
+        position = message.offset() + 1
+        yield message
+
+
+def replay_headers(simulated_time: datetime) -> list[tuple[str, bytes]]:
+    """What the replay writes on every message, to tell its own from anyone else's."""
+    return [("sender", b"replay"), ("simulated_time", simulated_time.isoformat().encode())]
+
+
+def is_from_replay(message: Message) -> bool:
+    return ("sender", b"replay") in (message.headers() or [])
+
+
+def replay_time(message: Message) -> datetime | None:
+    """The simulated time at which the replay sent this, or None if it came from elsewhere."""
+    time = dict(message.headers() or []).get("simulated_time")
+    return datetime.fromisoformat(time.decode()) if time and is_from_replay(message) else None

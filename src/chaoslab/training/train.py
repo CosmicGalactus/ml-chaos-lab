@@ -87,7 +87,9 @@ def train(config_path: str | Path) -> dict:
             model = fit(blocks["train"], valid)
             valid_scores = _score(model, valid)
             threshold = pick_threshold(valid_scores, valid["ts"], config["alerts_per_day"])
-            result = evaluate(valid["is_fraud"], valid_scores, valid["ts"], threshold)
+            result = evaluate(
+                valid["is_fraud"], valid_scores, valid_scores >= threshold, valid["ts"]
+            )
             mlflow.log_params({"model": model_name, "alerts_per_day": config["alerts_per_day"]})
             mlflow.log_metrics({f"valid_{k}": v for k, v in result.items()})
             fitted[model_name] = (model, threshold, result["pr_auc"], run.info.run_id)
@@ -95,7 +97,8 @@ def train(config_path: str | Path) -> dict:
     # Choose on validation only. The test block is opened once, for the winner.
     winner = max(fitted, key=lambda m: fitted[m][2])
     model, threshold, _, run_id = fitted[winner]
-    test_result = evaluate(test["is_fraud"], _score(model, test), test["ts"], threshold)
+    test_scores = _score(model, test)
+    test_result = evaluate(test["is_fraud"], test_scores, test_scores >= threshold, test["ts"])
     with mlflow.start_run(run_id=run_id):
         mlflow.log_metrics({f"test_{k}": v for k, v in test_result.items()})
         info = mlflow.sklearn.log_model(

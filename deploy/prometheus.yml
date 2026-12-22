@@ -1,0 +1,24 @@
+# What Prometheus collects. At normal speed one real minute is one simulated day, so it looks often.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: worker
+    dns_sd_configs:   # finds every copy when there is more than one worker
+      - {names: [worker], type: A, port: 9100, refresh_interval: 5s}
+
+  - job_name: monitor
+    static_configs: [{targets: ["monitor:9101"]}]
+
+  - job_name: api
+    metrics_path: /metrics/
+    static_configs: [{targets: ["api:8000"]}]
+
+  - job_name: redpanda
+    metrics_path: /public_metrics
+    static_configs: [{targets: ["redpanda:9644"]}]
+    metric_relabel_configs:   # keep only what the dashboard needs, to save memory
+      - source_labels: [__name__]
+        regex: redpanda_kafka_max_offset|redpanda_kafka_consumer_group_committed_offset
+        action: keep

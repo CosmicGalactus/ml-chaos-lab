@@ -22,8 +22,9 @@ def pick_threshold(scores: np.ndarray, ts: pd.Series, alerts_per_day: float) -> 
     return float(above[-1]) if len(above) else float(np.nextafter(ranked[0], np.inf))
 
 
-def evaluate(y: np.ndarray, scores: np.ndarray, ts: pd.Series, threshold: float) -> dict:
-    y, alerts = np.asarray(y), scores >= threshold
+def evaluate(y: np.ndarray, scores: np.ndarray, alerts: np.ndarray, ts: pd.Series) -> dict:
+    """Used on the offline blocks and on live purchases, so both mean the same thing."""
+    y = np.asarray(y)
     caught = int((alerts & (y == 1)).sum())
     return {
         "pr_auc": float(average_precision_score(y, scores)),

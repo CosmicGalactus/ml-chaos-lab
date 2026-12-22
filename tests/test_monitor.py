@@ -1,0 +1,476 @@
+"""The monitor with real PostgreSQL and Kafka."""
+
+import json
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+from confluent_kafka import OFFSET_INVALID, Consumer, Producer, TopicPartition
+from prometheus_client import REGISTRY, CollectorRegistry, start_http_server
+from sklearn.metrics import average_precision_score
+
+from chaoslab.features.card import FEATURES
+from chaoslab.monitoring.clock import SimulatedClock
+from chaoslab.monitoring.drift import make_reference
+from chaoslab.monitoring.monitor import (
+    DRIFT_INPUTS,
+    Results,
+    collect_labels,
+    measure,
+    quality,
+    read_model,
+)
+from chaoslab.monitoring.monitor import step as monitor_step
+from chaoslab.replay.transactions import replay
+from chaoslab.serving.database import Database, Prediction
+from chaoslab.serving.schema import Label
+from chaoslab.serving.worker import step
+from chaoslab.stream import open_consumer, replay_headers
+from chaoslab.training.metrics import evaluate
+
+KAFKA = "127.0.0.1:19092"
+DASHBOARD = Path(__file__).parents[1] / "deploy/grafana/dashboards/chaoslab.json"
+NOW = datetime(2020, 11, 1)
+DAY, WEEK = timedelta(days=1), timedelta(days=7)
+
+
+# ---- made-up purchases -------------------------------------------------------------------------
+
+
+def inputs(rng, times, amount_factor=1.0):
+    """Normal purchases. What people buy depends on the time of day."""
+    hours = np.array([t.hour + t.minute / 60 for t in times])
+    table = pd.DataFrame({name: rng.normal(size=len(times)) for name in FEATURES})
+    table["amount"] = rng.lognormal(3, 1, len(times)) * amount_factor
+    table["hour"] = hours // 1
+    table["category"] = np.where(rng.random(len(times)) < hours / 24, "food", "fuel")
+    return table
+
+
+def evenly(count, first, last):
+    return [first + (last - first) * (i + 1) / count for i in range(count)]
+
+
+def fill(database, count, first, last, *, fraud=0.1, good=True, version="1", labelled=True,
+         scored=True, amount_factor=1.0, start=0):
+    """Store purchases spread evenly over a time span. A good model scores every fraud higher."""
+    rng, times = np.random.default_rng(start), evenly(count, first, last)
+    is_fraud = rng.random(count) < fraud
+    scores = rng.random(count) * 0.6 + np.where(is_fraud == good, 0.4, 0)
+    rows = inputs(rng, times, amount_factor).to_dict("records")
+    ids = [f"{version}-{start + i}" for i in range(count)]
+    if scored:
+        database.save([
+            Prediction(ids[i], "card", times[i], rows[i], float(scores[i]), bool(scores[i] > 0.5),
+                       version, 0, start + i)
+            for i in range(count)
+        ], [])
+    if labelled:
+        labels = [Label(txn_id=ids[i], is_fraud=is_fraud[i], ts=times[i] + WEEK) for i in range(count)]
+        database.save_labels(labels, {})
+    return is_fraud, scores
+
+
+@pytest.fixture
+def database(database_url):
+    return Database(database_url)
+
+
+@pytest.fixture(scope="module")
+def model():
+    """Facts about version 1, and the normal data it was validated on."""
+    rng, times = np.random.default_rng(99), evenly(20_000, NOW - 20 * DAY, NOW)
+    normal = inputs(rng, times).assign(score=rng.random(20_000))
+    return {"version": "1", "test_pr_auc": 0.9}, make_reference(normal, pd.Series(times))
+
+
+@pytest.fixture
+def published(database, model):
+    """What Prometheus would read after one round of measuring."""
+
+    def _published(name, now=NOW, **labels):
+        results, registry = Results(), CollectorRegistry()
+        registry.register(results)
+        results.update(measure(database, now, *model))
+        return registry.get_sample_value(f"chaoslab_{name}", labels)
+
+    return _published
+
+
+def drift_of(published, feature, days=1, version="", now=NOW):
+    return published("drift_psi", now, feature=feature, window=f"{days}d", model_version=version)
+
+
+# ---- live accuracy -----------------------------------------------------------------------------
+
+
+def test_live_pr_auc_covers_exactly_the_last_seven_days_of_labels(database, published):
+    fill(database, 700, NOW - 3 * WEEK, NOW - 2 * WEEK, good=False, start=10_000)  # too old
+    is_fraud, scores = fill(database, 700, NOW - 2 * WEEK, NOW - WEEK)
+    fill(database, 700, NOW - WEEK, NOW, good=False, start=20_000)  # not known yet
+    assert published("live_pr_auc", model_version="1") == pytest.approx(
+        average_precision_score(is_fraud, scores)
+    )
+    assert published("label_window_purchases", model_version="1") == 700
+
+
+def test_too_few_frauds_give_no_number_instead_of_a_random_one(database, published):
+    fill(database, 700, NOW - 2 * WEEK, NOW - WEEK, fraud=0.01)
+    assert published("live_pr_auc", model_version="1") is None
+    assert published("frauds_caught_share") is None
+    assert 0 < published("label_window_frauds", model_version="1") < 20
+
+
+def test_every_model_version_is_measured_on_its_own(database, published):
+    fill(database, 600, NOW - 2 * WEEK, NOW - WEEK, version="1")
+    fill(database, 600, NOW - 2 * WEEK, NOW - WEEK, version="2", good=False, start=10_000)
+    assert published("live_pr_auc", model_version="1") > 0.5 > published("live_pr_auc", model_version="2")
+
+
+def test_a_version_with_too_little_data_is_still_counted(database, published):
+    """Otherwise a small, broken release would be invisible next to the healthy one."""
+    fill(database, 600, NOW - 2 * WEEK, NOW - WEEK, version="1")
+    fill(database, 50, NOW - 2 * WEEK, NOW - WEEK, version="2", good=False, start=10_000)
+    assert published("live_pr_auc", model_version="2") is None
+    assert published("label_window_purchases", model_version="2") == 50
+    assert 0 < published("label_window_frauds", model_version="2") < 20
+
+
+def test_frauds_that_were_never_scored_count_as_missed(database, published):
+    is_fraud, scores = fill(database, 600, NOW - 2 * WEEK, NOW - WEEK)
+    lost, _ = fill(database, 300, NOW - 2 * WEEK, NOW - WEEK, scored=False, start=10_000)
+    caught = (is_fraud & (scores > 0.5)).sum()
+    assert published("label_window_purchases", model_version="none") == 300
+    assert published("label_window_frauds", model_version="none") == lost.sum()
+    assert published("live_recall", model_version="1") == pytest.approx(caught / is_fraud.sum())
+    assert published("frauds_caught_share") == pytest.approx(caught / (is_fraud.sum() + lost.sum()))
+
+
+def test_labels_without_any_prediction_are_reported_and_do_not_crash(database, published):
+    """For example when the worker never got going."""
+    fill(database, 500, NOW - 2 * WEEK, NOW - WEEK, scored=False)
+    assert published("label_window_purchases", model_version="none") == 500
+    assert published("frauds_caught_share") == 0
+    assert published("live_pr_auc", model_version="1") is None
+
+
+def test_when_labels_stop_arriving_they_are_missed_and_the_accuracy_disappears(database, published):
+    fill(database, 700, NOW - 2 * WEEK, NOW - WEEK)
+    fill(database, 1_400, NOW - WEEK, NOW + WEEK, labelled=False, start=10_000)
+    assert published("live_pr_auc", model_version="1") > 0.5
+    assert published("labels_overdue") == 0
+    later = NOW + WEEK
+    assert published("live_pr_auc", later, model_version="1") is None
+    assert published("label_window_purchases", later, model_version="1") is None
+    assert published("labels_overdue", later) == 600  # six days' worth: a day late is still fine
+
+
+# ---- inputs ------------------------------------------------------------------------------------
+
+
+def test_normal_purchases_show_no_drift(database, published):
+    fill(database, 9_000, NOW - WEEK, NOW, labelled=False)
+    assert all(drift_of(published, f, days) < 0.05 for days, fs in DRIFT_INPUTS.items() for f in fs)
+
+
+def test_a_real_shift_shows_up_within_a_day(database, published):
+    fill(database, 9_000, NOW - WEEK, NOW - DAY, labelled=False)
+    fill(database, 1_500, NOW - DAY, NOW, labelled=False, amount_factor=2, start=10_000)
+    assert drift_of(published, "amount") > 0.25
+    assert drift_of(published, "category") < 0.05
+
+
+def test_many_more_purchases_from_noon_on_are_not_drift(database, published):
+    noon = NOW - DAY / 2
+    fill(database, 1_000, NOW - DAY, noon, labelled=False)
+    fill(database, 8_000, noon, NOW, labelled=False, start=10_000)
+    assert drift_of(published, "category") < 0.05
+    assert published("purchases_last_day", model_version="1") == 9_000
+
+
+@pytest.mark.parametrize("count, hours", [
+    (500, 24),  # too few purchases: chance alone would look like drift
+    (3_000, 18),  # six hours are missing: the time of day alone would look like drift
+])
+def test_an_incomplete_day_is_not_called_drift(database, published, count, hours):
+    fill(database, count, NOW - timedelta(hours=hours), NOW, labelled=False)
+    assert drift_of(published, "amount") is None
+
+
+def test_a_worker_that_lags_a_few_hours_does_not_look_like_drift(database, published):
+    fill(database, 3_000, NOW - 2 * DAY, NOW, labelled=False)
+    on_time = drift_of(published, "category")
+    assert drift_of(published, "category", now=NOW + timedelta(hours=5)) == on_time < 0.05
+
+
+def test_when_purchases_stop_the_old_ones_are_not_shown_as_current(database, published):
+    fill(database, 3_000, NOW - 2 * DAY, NOW, labelled=False)
+    later = NOW + 2 * DAY
+    assert drift_of(published, "amount", now=later) is None
+    assert published("purchases_last_day", later, model_version="1") == 0
+
+
+def test_scores_of_another_model_version_are_not_called_drift(database, published):
+    """A release changes the scores of a healthy platform too. Only its inputs stay comparable."""
+    fill(database, 3_000, NOW - DAY, NOW, labelled=False, version="2")
+    assert drift_of(published, "amount") < 0.05
+    assert drift_of(published, "score", version="1") is None
+    assert drift_of(published, "score", version="2") is None
+
+
+def test_wrongly_dated_purchases_change_nothing(database, published):
+    fill(database, 3_000, NOW - DAY, NOW, labelled=False)
+    before = drift_of(published, "amount")
+    fill(database, 200, datetime(9999, 1, 1), datetime(9999, 2, 1), labelled=False, start=10_000)
+    fill(database, 200, datetime(1, 1, 1), datetime(1, 2, 1), labelled=False, start=20_000)
+    assert drift_of(published, "amount") == before
+    assert published("purchases_last_day", model_version="1") == 3_000
+
+
+def test_volume_and_alerts_cover_exactly_one_day_per_version(database, published):
+    alerts = {}
+    for version, start in (("1", 0), ("2", 10_000)):
+        fill(database, 700, NOW - WEEK, NOW - DAY, version=version, labelled=False, start=start)
+        _, scores = fill(database, 100, NOW - DAY, NOW, version=version, labelled=False, start=start + 5_000)
+        alerts[version] = (scores > 0.5).sum()
+    for version, count in alerts.items():
+        assert published("purchases_last_day", model_version=version) == 100
+        assert published("alerts_last_day", model_version=version) == count
+
+
+def test_every_input_is_watched_in_exactly_one_window():
+    assert sorted(f for features in DRIFT_INPUTS.values() for f in features) == sorted(FEATURES)
+
+
+# ---- running -----------------------------------------------------------------------------------
+
+
+def test_before_anything_happened_there_is_nothing_to_show(published):
+    assert published("test_pr_auc", None, model_version="1") == 0.9
+    assert published("simulated_time_seconds", None) is None
+    assert published("simulated_time_seconds") == (NOW - datetime(1970, 1, 1)).total_seconds()
+    assert published("live_pr_auc", model_version="1") is None
+
+
+def test_old_measurements_are_never_served_as_current(monkeypatch):
+    """If PostgreSQL hangs, the monitor must look down instead of showing its last numbers."""
+    results, registry = Results(), CollectorRegistry()
+    registry.register(results)
+    server, _ = start_http_server(0, "127.0.0.1", registry)
+    url = f"http://127.0.0.1:{server.server_port}/metrics"
+    try:
+        assert urllib.request.urlopen(url).status == 200
+        now = time.monotonic()
+        monkeypatch.setattr("chaoslab.monitoring.monitor.time.monotonic", lambda: now + 61)
+        with pytest.raises(urllib.error.HTTPError, match="500"):
+            urllib.request.urlopen(url)
+    finally:
+        server.shutdown()
+
+
+def send(topic, *values, **options):
+    producer = Producer({"bootstrap.servers": KAFKA})
+    for value in values:
+        producer.produce(topic, value, partition=0, **options)
+    producer.flush(10)
+
+
+def label(txn_id):
+    return json.dumps({"txn_id": txn_id, "is_fraud": True, "ts": "2020-10-10T00:00:00"}).encode()
+
+
+def read_labels(database, topics, count, close=True):
+    """Start a monitor's consumer and let it read. Says how many messages it saw."""
+    consumer = open_consumer(KAFKA, topics.labels, "monitor", database.label_position)
+    seen, deadline = 0, time.monotonic() + 20
+    try:
+        while seen < count and time.monotonic() < deadline:
+            seen += collect_labels(consumer, database)
+    finally:
+        if close:
+            consumer.close()
+    return seen
+
+
+def count_of(name, **labels):
+    return REGISTRY.get_sample_value(f"chaoslab_{name}_total", labels)
+
+
+def test_broken_and_repeated_labels_do_no_harm(database, topics, query):
+    valid, invalid = (count_of("labels", outcome=o) for o in ("valid", "invalid"))
+    send(topics.labels, label("a"), b"broken", b'{"txn_id": "b"}', None, label("a"))
+    assert read_labels(database, topics, 5) == 5
+    assert count_of("labels", outcome="valid") == valid + 2
+    assert count_of("labels", outcome="invalid") == invalid + 3
+    assert query("SELECT txn_id, is_fraud, known_at FROM labels") == [("a", True, datetime(2020, 10, 10))]
+    send(topics.labels, label("c"))
+    assert read_labels(database, topics, 1) == 1  # it goes on after the broken ones
+
+
+def test_labels_are_read_again_if_the_monitor_dies_while_storing_them(
+    database, topics, query, monkeypatch
+):
+    send(topics.labels, label("a"))
+
+    def power_cut(*_):
+        raise ConnectionError("power cut")
+
+    with monkeypatch.context() as patch, pytest.raises(ConnectionError):
+        patch.setattr(database, "save_labels", power_cut)
+        read_labels(database, topics, 1)
+    assert read_labels(database, topics, 1) == 1
+    assert query("SELECT count(*) FROM labels") == [(1,)]
+
+
+def test_it_keeps_measuring_when_no_labels_arrive(database, topics, bundle):
+    """Otherwise the last numbers would stay, exactly when something is wrong."""
+    fill(database, 100, NOW - DAY, NOW, labelled=False)
+    send(topics.transactions, b"{}", headers=replay_headers(NOW))
+    consumer = open_consumer(KAFKA, topics.labels, "monitor", database.label_position)
+    clock, results, registry = SimulatedClock(KAFKA, topics), Results(), CollectorRegistry()
+    registry.register(results)
+    due = monitor_step(consumer, database, clock, results, bundle, due=0)
+    assert registry.get_sample_value("chaoslab_purchases_last_day", {"model_version": "1"}) == 100
+    send(topics.transactions, b"{}", headers=replay_headers(NOW + DAY))
+    assert monitor_step(consumer, database, clock, results, bundle, due) == due  # not yet
+    monitor_step(consumer, database, clock, results, bundle, due=0)
+    consumer.close()
+    assert registry.get_sample_value("chaoslab_purchases_last_day", {"model_version": "1"}) == 0
+
+
+def test_if_postgresql_is_emptied_the_labels_are_rebuilt_from_kafka(
+    database, database_url, topics, query
+):
+    send(topics.labels, label("a"), label("b"))
+    assert read_labels(database, topics, 2) == 2
+    database._connection.execute("DROP TABLE labels, label_positions, predictions, rejected_events")
+    assert read_labels(Database(database_url), topics, 2) == 2
+    assert query("SELECT txn_id FROM labels ORDER BY 1") == [("a",), ("b",)]
+
+
+def test_a_restarted_monitor_gets_its_labels_back_at_once(database, topics):
+    """A crashed one never says goodbye, and Kafka would wait 45 seconds to be sure it is gone."""
+    for txn_id in ("a", "b"):
+        send(topics.labels, label(txn_id))
+        started = time.monotonic()
+        assert read_labels(database, topics, 1, close=False) == 1
+        assert time.monotonic() - started < 10
+
+
+# ---- the whole path ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stream(run):
+    return run["root"] / "processed" / "stream.parquet"
+
+
+def test_the_clock_is_the_replays_own_time_whatever_others_send(topics, stream):
+    clock = SimulatedClock(KAFKA, topics)
+    assert clock.now() is None
+    wrong = b'{"ts": "9999-01-01T00:00:00"}'
+    send(topics.transactions, wrong, b"broken")
+    send(topics.labels, wrong, headers=[("simulated_time", b"9999-01-01T00:00:00")])
+    assert clock.now() is None
+    replay(stream, KAFKA, topics, 1e9)
+    send(topics.transactions, wrong)
+    last_label = pd.read_parquet(stream)["ts"].max() + WEEK  # labels go on after the purchases
+    assert clock.now() == last_label
+    replay(stream, KAFKA, topics, 1e9)  # sends the last few again, which must not turn it back
+    assert SimulatedClock(KAFKA, topics).now() == last_label
+
+
+def test_live_accuracy_of_a_whole_stream_equals_the_offline_one(
+    worker, topics, run, stream, bundle, offline
+):
+    """Replay, worker, late labels and monitor together, against one offline calculation."""
+    purchases, database = pd.read_parquet(stream), worker.database
+    before = count_of("events", outcome="scored")
+    replay(stream, KAFKA, topics, 1e9)
+    consumer = open_consumer(KAFKA, topics.transactions, "worker", worker.cards.position)
+    handled, deadline = 0, time.monotonic() + 30
+    while handled < len(purchases) and time.monotonic() < deadline:
+        handled += step(consumer, worker).total()
+    consumer.close()
+    read_labels(database, topics, len(purchases))
+
+    now = SimulatedClock(KAFKA, topics).now()
+    window = purchases[purchases["ts"] > now - 2 * WEEK]
+    scores = worker.scorer.model.predict_proba(offline.loc[window["txn_id"], FEATURES])[:, 1]
+    offline_result = evaluate(
+        window["is_fraud"], scores, scores >= run["first"]["threshold"], window["ts"]
+    )
+    assert quality(database.labelled(now - WEEK, now), min_frauds=1) == {"1": pytest.approx(offline_result)}
+    assert measure(database, now, *read_model(bundle))  # works with a really exported model
+    assert count_of("events", outcome="scored") == before + len(purchases)
+    assert REGISTRY.get_sample_value("chaoslab_delay_seconds_count") >= len(purchases)
+
+
+def test_looking_where_to_resume_leaves_no_trace_in_kafka(topics, stream):
+    """Otherwise every restart of the replay would look like a reader that has caught up."""
+    replay(stream, KAFKA, topics, 1e9)
+    replay(stream, KAFKA, topics, 1e9)
+    partitions = [TopicPartition(topics.transactions, p) for p in range(3)]
+    reader = Consumer({"bootstrap.servers": KAFKA, "group.id": "replay-resume"})
+    committed = [p.offset for p in reader.committed(partitions, timeout=10)]
+    reader.close()
+    assert committed == [OFFSET_INVALID] * 3
+
+
+# ---- the dashboard -----------------------------------------------------------------------------
+
+
+def dashboard_queries():
+    panels = json.loads(DASHBOARD.read_text())["panels"]
+    return [target["expr"] for panel in panels for target in panel.get("targets", [])]
+
+
+def test_the_dashboard_only_asks_for_numbers_that_exist(database, model):
+    """A renamed metric or label would silently leave its panel empty."""
+    fill(database, 2_000, NOW - 2 * WEEK, NOW - WEEK)
+    fill(database, 9_000, NOW - WEEK, NOW, labelled=False, start=10_000)
+    samples = [s for m in [*measure(database, NOW, *model), *REGISTRY.collect()] for s in m.samples]
+    prometheus = yaml.safe_load((DASHBOARD.parents[2] / "prometheus.yml").read_text())
+    jobs = {job["job_name"]: job for job in prometheus["scrape_configs"]}
+    kept = jobs["redpanda"]["metric_relabel_configs"][0]["regex"]
+    for query in dashboard_queries():
+        asked = re.findall(r"\b(chaoslab_\w+|redpanda_\w+|up)\b(?:\{([^}]*)\})?", query)
+        assert asked, f"no number in: {query}"
+        for name, conditions in asked:
+            wanted = re.findall(r'(\w+)(!?=)"([^"]*)"', conditions)
+            if name == "up":
+                assert {key: value for key, _, value in wanted}["job"] in jobs
+            elif name.startswith("redpanda"):
+                assert re.fullmatch(kept, name)
+            else:
+                assert any(
+                    s.name == name and all((s.labels.get(k, "") == v) == (op == "=") for k, op, v in wanted)
+                    for s in samples
+                ), f"nothing matches {name} {conditions}"
+
+
+def test_the_backlog_on_the_dashboard_counts_only_the_worker():
+    """Other programs read the topic too, and their progress must not hide a worker falling behind."""
+    [backlog] = [query for query in dashboard_queries() if "committed_offset" in query]
+    assert 'redpanda_group="transactions-worker"' in backlog
+
+
+def test_every_counter_exists_from_the_start():
+    """Prometheus only sees a rise if there was a value before, so the first burst would be lost."""
+    code = """
+import chaoslab.monitoring.monitor, chaoslab.serving.worker
+from prometheus_client import REGISTRY
+for name, outcomes in {"events": ["scored", "invalid", "out_of_order", "duplicate"], "labels": ["valid", "invalid"]}.items():
+    for outcome in outcomes:
+        assert REGISTRY.get_sample_value(f"chaoslab_{name}_total", {"outcome": outcome}) == 0, outcome
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)

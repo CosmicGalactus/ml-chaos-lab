@@ -14,3 +14,6 @@ DATABASE_URL = os.environ.get(
 MODEL_DIR = os.environ.get("MODEL_DIR", "models/serving")
 DATA_DIR = os.environ.get("DATA_DIR", "data/processed/real")
 REPLAY_SPEED = float(os.environ.get("REPLAY_SPEED", "1440"))  # one simulated day per minute
+# Where Prometheus reads the metrics. Each container opens it to its own private network only.
+METRICS_HOST = os.environ.get("METRICS_HOST", "127.0.0.1")
+WORKER_METRICS_PORT, MONITOR_METRICS_PORT = 9100, 9101
