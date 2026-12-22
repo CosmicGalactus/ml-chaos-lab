@@ -6,6 +6,7 @@
 import logging
 import time
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -19,7 +20,14 @@ from chaoslab.serving.card_store import CardStore
 from chaoslab.serving.database import Database, Prediction, Rejection
 from chaoslab.serving.schema import Transaction
 from chaoslab.serving.scorer import Scorer
-from chaoslab.stream import TOPICS, create_topic, open_consumer
+from chaoslab.stream import (
+    TIME_TOLERANCE,
+    TOPICS,
+    WRONG_TIME,
+    create_topic,
+    open_consumer,
+    replay_time,
+)
 
 BATCH_SIZE = 500
 WAIT_SECONDS = 0.2    # how long to collect a batch: longer is more efficient, but slower to react
@@ -31,7 +39,7 @@ EVENTS = prometheus_client.Counter(
 for outcome in ("scored", "invalid", "out_of_order", "duplicate"):
     EVENTS.labels(outcome)  # start at zero, so the very first one already shows as a rise
 DELAY = prometheus_client.Histogram(
-    "chaoslab_delay_seconds", "From entering Kafka to being stored",
+    "chaoslab_delay_seconds", "From being sent to being stored",
     buckets=(0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1, 2, 5, 10, 30, 60, 300, 1800),
 )
 
@@ -42,6 +50,7 @@ class Event(NamedTuple):
     partition: int
     offset: int
     value: bytes | None
+    sent_at: datetime | None = None  # simulated time, if the sender wrote it on the message
 
 
 class Worker:
@@ -74,6 +83,15 @@ class Worker:
             # Seen at another offset: the sender sent it twice, so ignore this copy.
             if first_seen.setdefault(txn["txn_id"], here) != here:
                 continue
+            if event.sent_at:
+                ahead = txn["ts"] - event.sent_at
+                if abs(ahead) > TIME_TOLERANCE:
+                    WRONG_TIME.labels(TOPICS.transactions).inc()
+                if ahead > TIME_TOLERANCE:
+                    # Late is possible, but nothing comes from the future. Accepted, it would block
+                    # its card: every later purchase would be older than this one.
+                    rejections.append(_reject(event, "invalid", "ts: in the future"))
+                    continue
             try:
                 features.append(history.features(txn))
             except OutOfOrderError as error:
@@ -121,7 +139,9 @@ def step(consumer: Consumer, worker: Worker) -> Counter:
             raise KafkaException(message.error())
     if not messages:
         return Counter()
-    counts = worker.process([Event(m.partition(), m.offset(), m.value()) for m in messages])
+    counts = worker.process(
+        [Event(m.partition(), m.offset(), m.value(), replay_time(m)) for m in messages]
+    )
     for outcome, count in counts.items():
         EVENTS.labels(outcome).inc(count)
     for message in messages:

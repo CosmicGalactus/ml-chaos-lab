@@ -1,5 +1,7 @@
 """The API. It reads card history from Redis and never changes it."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,11 +11,12 @@ from chaoslab.features.card import FEATURES
 from chaoslab.serving.app import create_app
 from chaoslab.serving.card_store import CardStore
 from chaoslab.serving.scorer import Scorer
+from chaoslab.serving.worker import Event
 
 
 @pytest.fixture
-def client(bundle, cards):
-    return TestClient(create_app(Scorer.load(bundle), cards))
+def client(bundle, cards, worker, database_url):
+    return TestClient(create_app(Scorer.load(bundle), cards, database_url))
 
 
 @pytest.fixture
@@ -59,6 +62,25 @@ def test_asking_twice_changes_nothing(client, cards):
     assert cards.load(["new-card"]).to_dict() == {}
 
 
+def test_a_purchase_that_was_already_streamed_keeps_its_answer(bundle, worker, database_url, query):
+    """It is part of the card's history by now, so scoring it again would count it as its own past."""
+    client = TestClient(create_app(worker.scorer, worker.cards, database_url))
+    purchases = [txn(txn_id=f"n{i}", ts=f"2030-01-01T12:0{i}:00", amount=10.0 * 9**i) for i in range(3)]
+    worker.process([Event(0, i, json.dumps(p).encode()) for i, p in enumerate(purchases)])
+    stored = dict(query("SELECT txn_id, score FROM predictions"))
+    answers = [client.post("/predict", json=p).json() for p in purchases]
+    assert {a["txn_id"]: a["score"] for a in answers} == stored
+    another = client.post("/predict", json=txn(txn_id="new", ts="2030-01-01T12:02:00"))
+    assert another.status_code == 200  # made in the same second as the last one
+    assert client.post("/predict", json=txn(txn_id="old", ts="2030-01-01T12:01:00")).status_code == 409
+
+
+def test_only_purchases_that_may_be_known_already_need_the_database(bundle, cards, known_card):
+    client = TestClient(create_app(Scorer.load(bundle), cards, "postgresql://127.0.0.1:1/none"))
+    assert client.post("/predict", json=txn()).status_code == 200
+    assert client.post("/predict", json=txn(card=known_card, ts="2001-01-01T00:00:00")).status_code == 503
+
+
 def test_transaction_older_than_the_cards_last_one_is_refused(client, known_card):
     late = txn(card=known_card, ts="2001-01-01T00:00:00")
     assert client.post("/predict", json=late).status_code == 409
@@ -66,10 +88,15 @@ def test_transaction_older_than_the_cards_last_one_is_refused(client, known_card
 
 @pytest.mark.parametrize(
     "bad",
-    [{"amount": -1}, {"amount": None}, {"merch_lat": 200}, {"ts": "soon"}, {"category": "a\x00b"}],
+    [{"amount": -1}, {"amount": None}, {"amount": float("nan")}, {"amount": float("inf")},
+     {"merch_lat": 200}, {"ts": "soon"}, {"category": "a\x00b"}],
 )
-def test_invalid_transaction_is_refused(client_without_redis, bad):
-    assert client_without_redis.post("/predict", json=txn(**bad)).status_code == 422
+def test_invalid_transaction_is_refused_and_the_field_is_named(client_without_redis, bad):
+    # Not json=..., because that would refuse to send NaN and Infinity.
+    json_type = {"content-type": "application/json"}
+    answer = client_without_redis.post("/predict", content=json.dumps(txn(**bad)), headers=json_type)
+    assert answer.status_code == 422
+    assert [error["loc"] for error in answer.json()["detail"]] == [["body", *bad]]
 
 
 def test_missing_amount_is_refused(client_without_redis):

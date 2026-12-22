@@ -12,6 +12,7 @@ from pathlib import Path
 import redis
 
 from chaoslab.features.card import CardHistory
+from chaoslab.stream import StalePositionError
 
 READY = "cards:ready"
 
@@ -22,14 +23,6 @@ class HistoryNotReadyError(RuntimeError):
 
 class DifferentDataError(RuntimeError):
     """Redis holds history that began from another data file, so the new cards would look new."""
-
-
-class StalePositionError(RuntimeError):
-    """The saved position is not the one just before this batch.
-
-    Either another worker has taken over, or Redis came back with older data. Carrying on would
-    skip or repeat purchases, so the worker must start again from the saved position.
-    """
 
 
 class CardStore:

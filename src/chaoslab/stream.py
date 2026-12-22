@@ -14,12 +14,19 @@ from confluent_kafka import (
     TopicPartition,
 )
 from confluent_kafka.admin import AdminClient, NewTopic
+from prometheus_client import Counter
 
 # Purchases on one card always share a partition, so they stay in order. Up to this many
 # workers could split the cards between them.
 PARTITIONS = 3
 
 LABEL_DELAY = timedelta(days=7)
+
+# Clocks are never perfectly equal, and after a restart the replay sends a few messages late.
+TIME_TOLERANCE = timedelta(minutes=30)
+WRONG_TIME = Counter(
+    "chaoslab_wrong_time_total", "Messages whose own time is not when they were sent", ["topic"]
+)
 
 T = TypeVar("T")
 
@@ -30,6 +37,16 @@ class Topics(NamedTuple):
 
 
 TOPICS = Topics()
+for topic in TOPICS:
+    WRONG_TIME.labels(topic)  # start at zero, so the very first one already shows as a rise
+
+
+class StalePositionError(RuntimeError):
+    """The saved position is not the one that this reader last saw.
+
+    Either another reader has taken over, or older data was restored. Carrying on would skip or
+    repeat messages, so the reader must start again from the saved position.
+    """
 
 
 def create_topic(servers: str, topic: str) -> None:

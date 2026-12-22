@@ -237,6 +237,18 @@ def test_the_worker_tells_kafka_how_far_it_is(worker, topics, stream):
     assert committed == {p: worker.cards.position(p) + 1 for p in range(PARTITIONS)}
 
 
+def test_the_worker_checks_each_time_against_the_one_on_the_message(worker, topics, stream, query):
+    purchase = pd.read_parquet(stream).iloc[0]
+    event = {**purchase.drop("is_fraud"), "dob": str(purchase["dob"].date())}
+    producer = Producer({"bootstrap.servers": SERVERS})
+    for i, ts in enumerate((purchase["ts"] + timedelta(days=365), purchase["ts"])):
+        value = json.dumps({**event, "txn_id": f"t{i}", "ts": ts.isoformat()}).encode()
+        producer.produce(topics.transactions, value, partition=0, headers=replay_headers(purchase["ts"]))
+    producer.flush(10)
+    work(worker, topics, 2)
+    assert query("SELECT txn_id FROM predictions") == [("t1",)]
+
+
 def test_the_delay_is_in_seconds_and_includes_storing(worker, topics, stream, monkeypatch):
     purchase = pd.read_parquet(stream).iloc[0]
     event = {**purchase.drop("is_fraud"), "ts": purchase["ts"].isoformat(), "dob": str(purchase["dob"].date())}
