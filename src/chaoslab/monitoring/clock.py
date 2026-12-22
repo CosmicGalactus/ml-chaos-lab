@@ -21,7 +21,7 @@ class Moment(NamedTuple):
 
 class SimulatedClock:
     def __init__(self, servers: str, topics: Topics) -> None:
-        self._viewer, self._topics = open_viewer(servers, "clock"), topics
+        self._viewer, self._topics, self._latest = open_viewer(servers, "clock"), topics, datetime.min
 
     def look(self) -> Moment | None:
         """None until the replay has sent something."""
@@ -29,11 +29,14 @@ class SimulatedClock:
             (topic, partition): newest(self._viewer, topic, partition, _from_replay)
             for topic in self._topics for partition in range(PARTITIONS)
         }
-        found = {place: message for place, message in found.items() if message}
+        # An empty message counts as false, so compare with None.
+        found = {place: message for place, message in found.items() if message is not None}
         if not found:
             return None
+        # Never backwards, even if someone sends an old message again.
+        self._latest = max(self._latest, *map(replay_time, found.values()))
         return Moment(
-            now=max(map(replay_time, found.values())),
+            now=self._latest,
             silent=max(0.0, time.time() - max(m.timestamp()[1] for m in found.values()) / 1000),
             labels={p: m.offset() for (topic, p), m in found.items() if topic == self._topics.labels},
         )

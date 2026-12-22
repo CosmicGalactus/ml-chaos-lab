@@ -65,6 +65,7 @@ NEVER_SCORED = "none"  # stands in for the model version
 LABELS = Counter("chaoslab_labels_total", "Labels read from Kafka", ["outcome"])
 for outcome in ("new", "duplicate", "corrected", "invalid"):
     LABELS.labels(outcome)  # start at zero, so the very first one already shows as a rise
+WRONG_TIME.labels(TOPICS.labels)
 
 log = logging.getLogger("monitor")
 
@@ -115,8 +116,9 @@ def scored_by(rows: pd.DataFrame, version: str) -> pd.DataFrame:
     """Everything one version scored, with its own answers, whether or not they counted."""
     answered = rows["model_version"] == version
     watched = (rows["shadow_version"] == version) & rows["shadow_score"].notna()
-    own = rows[watched].assign(score=rows["shadow_score"], alert=rows["shadow_alert"])
-    return pd.concat([rows[answered], own]).sort_index()
+    own = rows[watched]
+    own = own.assign(score=own["shadow_score"], alert=own["shadow_alert"])
+    return pd.concat([part for part in (rows[answered], own) if len(part)] or [own]).sort_index()
 
 
 def quality(rows: pd.DataFrame, min_frauds: int = MIN_FRAUDS) -> dict[str, float]:
@@ -256,12 +258,15 @@ def _trial(recent: pd.DataFrame, labelled: pd.DataFrame, trial: Release, running
         ]
     # Labels come a week late, so these go on after the trial is over and show who was right.
     both = labelled[labelled["shadow_score"].notna()]
-    results = {v: quality(scored_by(both, v)) for v in (trial.champion, trial.canary)}
+    results = {
+        (role, version): quality(scored_by(both, version))
+        for role, version in (("champion", trial.champion), ("canary", trial.canary))
+    }
     return [
         *metrics,
         _gauge("trial_pr_auc", "PR-AUC of both versions on the same purchases, as labels arrive",
-               {(version,): result["pr_auc"] for version, result in results.items() if result},
-               "model_version"),
+               {(role, version): result["pr_auc"] for (role, version), result in results.items() if result},
+               "role", "model_version"),
     ]
 
 
@@ -325,7 +330,8 @@ def step(labels: LabelCollector, clock: SimulatedClock, results: Results, due: f
     It measures even if no label came, because missing labels are themselves worth noticing.
     """
     labels.collect()
-    if time.monotonic() < due:
+    started = time.monotonic()
+    if started < due:
         return due
     moment = clock.look()
     # After a break, many labels may be waiting. Measured without them, the accuracy would be wrong,
@@ -334,7 +340,7 @@ def step(labels: LabelCollector, clock: SimulatedClock, results: Results, due: f
         labels.collect()
     now, silent = (moment.now, moment.silent) if moment else (None, 0)
     results.update(measure(labels.database, now, silent))
-    return time.monotonic() + MEASURE_EVERY
+    return started + MEASURE_EVERY
 
 
 def main() -> None:

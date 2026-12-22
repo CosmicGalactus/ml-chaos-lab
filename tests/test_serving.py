@@ -5,23 +5,23 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import as_version
 from fastapi.testclient import TestClient
 
 from chaoslab.features.card import FEATURES
 from chaoslab.serving.app import create_app
 from chaoslab.serving.card_store import CardStore
-from chaoslab.serving.scorer import Scorer
 from chaoslab.serving.worker import Event
 
 
 @pytest.fixture
-def client(bundle, cards, worker, database_url):
-    return TestClient(create_app(Scorer.load(bundle), cards, database_url))
+def client(worker, database_url):
+    return TestClient(create_app(worker.cards, database_url))
 
 
 @pytest.fixture
-def client_without_redis(bundle):
-    return TestClient(create_app(Scorer.load(bundle), CardStore("redis://127.0.0.1:1/0")))
+def client_without_redis():
+    return TestClient(create_app(CardStore("redis://127.0.0.1:1/0"), "postgresql://127.0.0.1:1/none"))
 
 
 def txn(**changes):
@@ -43,11 +43,11 @@ def test_alert_is_raised_from_the_registered_threshold(client, run):
     assert body["alert"] == (body["score"] >= run["first"]["threshold"])
 
 
-def test_score_uses_the_cards_live_history(client, run, bundle, offline):
+def test_score_uses_the_cards_live_history(client, run, scorer, offline):
     """Each card's first streamed purchase must score exactly as it does offline."""
     stream = pd.read_parquet(run["root"] / "processed" / "stream.parquet")
     first = stream.drop_duplicates("card").drop(columns="is_fraud")
-    expected = Scorer.load(bundle).model.predict_proba(offline.loc[first["txn_id"], FEATURES])[:, 1]
+    expected = scorer.model.predict_proba(offline.loc[first["txn_id"], FEATURES])[:, 1]
     live = []
     for row in first.to_dict("records"):
         row["ts"], row["dob"] = row["ts"].isoformat(), str(row["dob"].date())
@@ -62,9 +62,8 @@ def test_asking_twice_changes_nothing(client, cards):
     assert cards.load(["new-card"]).to_dict() == {}
 
 
-def test_a_purchase_that_was_already_streamed_keeps_its_answer(bundle, worker, database_url, query):
+def test_a_purchase_that_was_already_streamed_keeps_its_answer(client, worker, query):
     """It is part of the card's history by now, so scoring it again would count it as its own past."""
-    client = TestClient(create_app(worker.scorer, worker.cards, database_url))
     purchases = [txn(txn_id=f"n{i}", ts=f"2030-01-01T12:0{i}:00", amount=10.0 * 9**i) for i in range(3)]
     worker.process([Event(0, i, json.dumps(p).encode()) for i, p in enumerate(purchases)])
     stored = dict(query("SELECT txn_id, score FROM predictions"))
@@ -75,10 +74,46 @@ def test_a_purchase_that_was_already_streamed_keeps_its_answer(bundle, worker, d
     assert client.post("/predict", json=txn(txn_id="old", ts="2030-01-01T12:01:00")).status_code == 409
 
 
-def test_only_purchases_that_may_be_known_already_need_the_database(bundle, cards, known_card):
-    client = TestClient(create_app(Scorer.load(bundle), cards, "postgresql://127.0.0.1:1/none"))
+def test_during_a_trial_the_api_answers_like_the_stream(client, worker, bundle, releases, query):
+    releases.canary(as_version(bundle, "2", threshold=0.0), 0.5)
+    purchases = [txn(txn_id=f"n{i}", card=f"new {i}") for i in range(30)]
+    asked = [client.post("/predict", json=p).json() for p in purchases]
+    worker.process([Event(0, i, json.dumps(p).encode()) for i, p in enumerate(purchases)])
+    stored = query("SELECT txn_id, score, alert, model_version FROM predictions ORDER BY kafka_offset")
+    assert [tuple(answer.values()) for answer in asked] == stored
+    assert {row[3] for row in stored} == {"1", "2"}
+
+
+def test_a_version_that_was_rolled_back_never_answers_again(client, bundle, releases):
+    """The API asks which release runs each time, instead of trusting its memory."""
+    releases.canary(as_version(bundle, "2"), 0.5)
+
+    def answers():
+        ids = [f"n{i}" for i in range(20)]
+        return {client.post("/predict", json=txn(txn_id=i)).json()["model_version"] for i in ids}
+
+    assert answers() == {"1", "2"}
+    releases.rollback("2")
+    assert answers() == {"1"}
+
+
+def test_without_postgresql_the_api_says_unavailable_and_recovers_by_itself(worker, database_url):
+    client = TestClient(create_app(worker.cards, "postgresql://127.0.0.1:1/none"))
+    assert client.post("/predict", json=txn()).status_code == 503
+    assert client.get("/health").status_code == 503
+    client = TestClient(create_app(worker.cards, database_url))
     assert client.post("/predict", json=txn()).status_code == 200
-    assert client.post("/predict", json=txn(card=known_card, ts="2001-01-01T00:00:00")).status_code == 503
+    worker.database._connection.execute(  # what every connection sees when PostgreSQL restarts
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+    )
+    assert client.post("/predict", json=txn(txn_id="n2")).status_code == 200
+
+
+def test_before_the_first_release_the_api_says_unavailable(cards, releases, database_url):
+    client = TestClient(create_app(cards, database_url))
+    assert client.get("/health").status_code == 503
+    assert client.post("/predict", json=txn()).status_code == 503
 
 
 def test_transaction_older_than_the_cards_last_one_is_refused(client, known_card):
@@ -109,12 +144,12 @@ def test_without_redis_the_api_says_unavailable_instead_of_guessing(client_witho
     assert client_without_redis.post("/predict", json=txn()).status_code == 503
 
 
-def test_before_seeding_the_api_says_unavailable_instead_of_guessing(bundle, empty_cards):
-    client = TestClient(create_app(Scorer.load(bundle), empty_cards))
+def test_before_seeding_the_api_says_unavailable_instead_of_guessing(empty_cards):
+    client = TestClient(create_app(empty_cards))
     assert client.post("/predict", json=txn()).status_code == 503
 
 
-def test_health_reports_the_loaded_model(client_without_redis):
-    assert client_without_redis.get("/health").json() == {
-        "status": "ok", "model": "fraud-unit", "version": "1",
-    }
+def test_health_reports_what_runs(client, bundle, releases):
+    assert client.get("/health").json() == {"status": "ok", "champion": "1", "canary": None}
+    releases.canary(as_version(bundle, "2"), 0.1)
+    assert client.get("/health").json()["canary"] == "2"

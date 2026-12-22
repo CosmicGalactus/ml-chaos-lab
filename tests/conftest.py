@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import socket
 import uuid
 
@@ -70,6 +71,25 @@ def bundle(run):
 @pytest.fixture(scope="session")
 def scorer(bundle):
     return Scorer.open(bundle)
+
+
+@pytest.fixture(scope="session")
+def bad_candidate(run, tmp_path_factory):
+    """A copy of the registry in which version 3, trained on shuffled labels, is the candidate."""
+    root = tmp_path_factory.mktemp("bad")
+    shutil.copy(run["root"] / "mlflow.db", root / "mlflow.db")
+    config = {**yaml.safe_load(run["config"].read_text()), "tracking_uri": f"sqlite:///{root}/mlflow.db"}
+    (root / "config.yaml").write_text(yaml.safe_dump(config))
+    train(root / "config.yaml", shuffle_labels=True)
+    return root
+
+
+@pytest.fixture
+def lab(bad_candidate, tmp_path):
+    """The configuration of a registry that a test may change."""
+    shutil.copy(bad_candidate / "mlflow.db", tmp_path / "mlflow.db")
+    config = load_config(bad_candidate / "config.yaml")
+    return {**config, "tracking_uri": f"sqlite:///{tmp_path}/mlflow.db"}
 
 
 def as_version(bundle, version, **info):

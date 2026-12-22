@@ -28,11 +28,11 @@ from chaoslab.stream import (
     TOPICS,
     Topics,
     create_topic,
-    is_from_replay,
     newest,
     open_viewer,
     parse_time,
     replay_headers,
+    replay_time,
 )
 
 log = logging.getLogger("replay")
@@ -131,15 +131,21 @@ def last_delivered(servers: str, topic: str) -> tuple[str, str] | None:
 
 
 def _time_and_id(message: Message) -> tuple[str, str] | None:
-    """None for messages from others, and for damaged copies of our own."""
-    if not is_from_replay(message):
+    """None for messages from others, and for damaged copies of our own.
+
+    Also for one dated later than it was sent. Trusting it would skip everything in between.
+    """
+    sent_at = replay_time(message)
+    if sent_at is None:
         return None
     try:
         event = json.loads(message.value())
         time, txn_id = parse_time(event["ts"]), event["txn_id"]
     except (KeyError, TypeError, ValueError):
         return None
-    return (time.isoformat(), txn_id) if time and isinstance(txn_id, str) else None
+    if time is None or time > sent_at or not isinstance(txn_id, str):
+        return None
+    return time.isoformat(), txn_id
 
 
 def replay(

@@ -46,6 +46,17 @@ def test_retraining_never_replaces_the_champion_by_itself(run):
     assert int(client.get_model_version_by_alias("fraud-unit", "candidate").version) == 2
 
 
+def test_shuffled_labels_make_a_useless_model_that_can_be_recognised(lab):
+    """The bad release to practise with. It must be bad every time, or CI would prove nothing."""
+    client = mlflow.MlflowClient(lab["tracking_uri"])
+    version = client.get_model_version_by_alias("fraud-unit", "candidate")
+    run_data = client.get_run(version.run_id).data
+    assert run_data.params["shuffled_labels"] == "True"
+    champion = client.get_run(client.get_model_version("fraud-unit", "1").run_id).data
+    assert run_data.metrics["test_pr_auc"] < 0.1
+    assert champion.metrics["test_pr_auc"] > 0.5
+
+
 def test_no_lightgbm_leaf_rests_on_almost_no_evidence(run):
     """With rare fraud, near-empty leaves give huge scores and make training unstable."""
     folder = run["root"] / "processed"

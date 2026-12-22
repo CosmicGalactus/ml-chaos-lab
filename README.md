@@ -184,7 +184,8 @@ Test data was opened a second time to report this score, but the setting was cho
   overwrite newer history. The API only reads, which makes retries safe.
 - **A bad event never stops the stream.** Broken or out-of-order purchases go to `rejected_events`
   with the reason and the original bytes. So do purchases from the future, because every later one
-  on that card would look out of order. A broken label is only logged, and stays in Kafka.
+  on that card would look out of order. This check needs the time that the replay writes on its
+  messages, so a purchase from another sender passes it. A broken label is only logged, and stays in Kafka.
 - **Kafka refuses transactions.** Nothing here uses them, and their end markers leave gaps in the
   numbering of the messages. To the worker, a gap looks like lost purchases.
 - **Any other failure stops the worker on purpose.** Docker restarts it, and it recovers the same

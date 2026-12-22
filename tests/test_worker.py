@@ -6,6 +6,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import as_version
 from prometheus_client import REGISTRY
 
 from chaoslab.features.card import FEATURES
@@ -26,7 +27,7 @@ def counts_last_hour(query):
     return dict(query("SELECT txn_id, (features->>'count_1h')::int FROM predictions"))
 
 
-def test_streamed_features_and_scores_equal_the_offline_ones(worker, run, offline, query):
+def test_streamed_features_and_scores_equal_the_offline_ones(worker, scorer, run, offline, query):
     stream = pd.read_parquet(run["root"] / "processed" / "stream.parquet")
     rows = stream.drop(columns="is_fraud").to_dict("records")
     events = [
@@ -47,7 +48,7 @@ def test_streamed_features_and_scores_equal_the_offline_ones(worker, run, offlin
         live[numeric].astype(float), expected[numeric].astype(float), rtol=1e-12
     )
     np.testing.assert_allclose(
-        [r[2] for r in stored], worker.scorer.model.predict_proba(expected)[:, 1], rtol=1e-9
+        [r[2] for r in stored], scorer.model.predict_proba(expected)[:, 1], rtol=1e-9
     )
 
 
@@ -89,6 +90,42 @@ def test_crash_around_either_save_counts_every_purchase_once(worker, query, monk
     assert counts_last_hour(query) == {"n0": 0, "n1": 1, "n2": 2}
 
 
+def test_answers_survive_a_crash_even_if_the_model_changes_before_the_restart(
+    worker, bundle, releases, query, monkeypatch
+):
+    """Stored answers count. Nothing is scored twice, and the history is still exact."""
+    releases.canary(as_version(bundle, "2"), 0.5)
+    batch = [event(i, ts=f"2030-01-01T12:{i:02}:00") for i in range(20)]
+
+    def power_cut(*_):
+        raise ConnectionError("power cut")
+
+    with monkeypatch.context() as patch, pytest.raises(ConnectionError):
+        patch.setattr(worker.cards, "save", power_cut)
+        worker.process(batch)
+    before = query("SELECT * FROM predictions ORDER BY kafka_offset")
+    assert {row[6] for row in before} == {"1", "2"}  # both had answered
+    releases.rollback("2")
+    worker.process([*batch, event(20, ts="2030-01-01T12:20:00")])
+    after = query("SELECT * FROM predictions ORDER BY kafka_offset")
+    assert after[:20] == before
+    assert after[20][3]["count_1h"] == 20 and after[20][6] == "1"
+
+
+def test_during_a_trial_both_answers_of_every_purchase_are_stored(worker, bundle, releases, query):
+    strict = as_version(bundle, "2", threshold=0.0)
+    releases.canary(strict, 0.5)
+    worker.process([event(i, ts=f"2030-01-01T12:{i:02}:00") for i in range(40)])
+    rows = query("SELECT model_version, alert, shadow_version, shadow_alert, score = shadow_score, release_id FROM predictions")
+    assert set(rows) == {("1", False, "2", True, True, 2), ("2", True, "1", False, True, 2)}
+
+
+def test_a_broken_new_version_never_stops_the_stream(worker, bundle, releases, query):
+    releases.canary(as_version(bundle, "2")._replace(model=b"broken"), 0.5)
+    assert worker.process([event(0), event(1, ts="2030-01-01T12:10:00")]) == {"scored": 2}
+    assert set(query("SELECT model_version, shadow_version, shadow_score FROM predictions")) == {("1", "2", None)}
+
+
 def test_purchase_sent_twice_is_counted_once(worker, query):
     worker.process([event(0), event(1, txn_id="n0")])  # both copies in one batch
     counts = worker.process([event(2, txn_id="n0"), event(3, ts="2030-01-01T12:10:00")])
@@ -111,6 +148,24 @@ def test_a_purchase_from_the_future_does_not_block_its_card(worker, query):
     ])
     assert counts == {"scored": 1, "invalid": 1}
     assert query("SELECT kafka_offset, detail FROM rejected_events") == [(0, "ts: in the future")]
+
+
+@pytest.mark.parametrize("wrong, sent_at", [
+    ("2031-01-01T12:00:00", datetime(2030, 1, 1, 12)),  # from the future
+    ("2030-01-01T10:00:00", None),  # older than the card's last purchase
+])
+@pytest.mark.parametrize("size", [1, 3])
+def test_a_corrected_copy_of_a_refused_purchase_is_scored_however_the_batches_fall(
+    worker, query, wrong, sent_at, size
+):
+    events = [
+        event(0, ts="2030-01-01T11:00:00"),
+        event(1, sent_at=sent_at, txn_id="same", ts=wrong),
+        event(2, txn_id="same", ts="2030-01-01T12:00:00"),
+    ]
+    for start in range(0, 3, size):
+        worker.process(events[start:start + size])
+    assert query("SELECT kafka_offset FROM predictions ORDER BY 1") == [(0,), (2,)]
 
 
 def test_purchases_whose_time_is_not_when_they_were_sent_are_counted(worker):
@@ -152,7 +207,7 @@ def test_a_batch_that_does_not_follow_the_saved_history_is_refused(worker, query
 
 
 def test_a_paused_worker_cannot_overwrite_what_its_replacement_did(worker, query, monkeypatch):
-    replacement = Worker(worker.scorer, worker.cards, worker.database)
+    replacement = Worker(worker.cards, worker.database)
     batch, save = [event(0)], worker.database.save
 
     def paused(*args):

@@ -100,9 +100,19 @@ def test_resuming_trusts_only_the_partition_that_is_furthest_behind(topics):
     for partition, minute in enumerate((8, 4, 9)):
         event = {"ts": f"2020-10-03T00:0{minute}:00", "txn_id": f"t{minute}"}
         producer.produce(topics.transactions, json.dumps(event).encode(), partition=partition,
-                         headers=replay_headers(datetime(2020, 10, 3)))
+                         headers=replay_headers(datetime(2020, 10, 3, 0, minute)))
     producer.flush(10)
     assert last_delivered(SERVERS, topics.transactions) == ("2020-10-03T00:04:00", "t4")
+
+
+def test_purchases_dated_too_late_do_not_make_a_restarted_replay_skip_the_next_ones(topics):
+    producer = Producer({"bootstrap.servers": SERVERS})
+    for partition in range(PARTITIONS):
+        for minute, ts in ((1, "2020-10-03T00:01:00"), (2, "2020-10-03T05:02:00")):
+            producer.produce(topics.transactions, json.dumps({"ts": ts, "txn_id": "t"}).encode(),
+                             partition=partition, headers=replay_headers(datetime(2020, 10, 3, 0, minute)))
+    producer.flush(10)
+    assert last_delivered(SERVERS, topics.transactions) == ("2020-10-03T00:01:00", "t")
 
 
 def test_a_restarted_replay_goes_on_at_the_newest_time_it_reached(topics, stream, monkeypatch, tmp_path):

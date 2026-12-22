@@ -1,0 +1,107 @@
+"""The bad release, for practice: try a useless model on the running platform, then replace it.
+
+Train the useless model first. The worker is killed twice, at the worst moments, and in the end SQL
+checks that nothing was lost and that the bad version never answered again.
+
+    python -m chaoslab.training.train --config configs/sample.yaml --shuffle-labels
+    python deploy/drill.py --config configs/sample.yaml
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+import psycopg
+import pyarrow.parquet as pq
+
+from chaoslab import settings
+from chaoslab.config import load_config
+from chaoslab.serving.releases import Releases
+
+PROMETHEUS = "http://127.0.0.1:9090/api/v1/query?"
+KILL = "docker compose kill worker && docker compose start worker"
+CHECKS = {
+    "answers of the bad version after the rollback": """
+        SELECT count(*) FROM predictions WHERE model_version = %(bad)s AND scored_at >
+            (SELECT min(made_at) FROM releases WHERE action = 'rollback' AND version = %(bad)s)""",
+    "answers from a version that did not run at that moment": """
+        SELECT count(*) FROM predictions JOIN releases ON releases.id = release_id
+        LEFT JOIN releases AS next ON next.id = release_id + 1
+        WHERE model_version NOT IN (releases.champion, coalesce(releases.canary, releases.champion))
+           OR scored_at < releases.made_at OR scored_at > next.made_at""",
+    "purchases of the trial that only one version scored": """
+        SELECT count(*) FROM predictions JOIN releases ON releases.id = release_id
+        WHERE releases.canary IS NOT NULL AND shadow_score IS NULL""",
+}
+
+
+def release(*arguments: str) -> None:
+    subprocess.run([sys.executable, "-m", "chaoslab.serving.release", *arguments], check=True)
+
+
+def ask(query: str) -> float | None:
+    with urllib.request.urlopen(PROMETHEUS + urllib.parse.urlencode({"query": query})) as answer:
+        result = json.load(answer)["data"]["result"]
+    return float(result[0]["value"][1]) if result else None
+
+
+def wait_for(what: str, look, seconds: int):
+    """Until `look` returns something other than None or False."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        found = look()
+        if found is not None and found is not False:
+            return found
+        time.sleep(1)
+    sys.exit(f"FAILED: {what} within {seconds} seconds")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--kill", default=KILL, help="shell command that kills the worker and restarts it")
+    parser.add_argument("--patience", type=int, default=240, help="seconds to wait for each result")
+    args = parser.parse_args()
+    config, releases = load_config(args.config), Releases(settings.DATABASE_URL)
+
+    def count(query: str) -> int:
+        with psycopg.connect(settings.DATABASE_URL) as connection:
+            return connection.execute(query, {"bad": bad}).fetchone()[0]
+
+    wait_for("the platform has started", releases.newest, args.patience)
+    release("canary", "--config", args.config, "--share", "0.5")
+    good, bad = releases.newest().champion, releases.newest().canary
+    print(f"\nVersion {bad} answers half of the purchases. Killing the worker.", flush=True)
+    subprocess.run(args.kill, shell=True, check=True, capture_output=True)
+
+    agreement = wait_for("the versions are compared", lambda: ask("chaoslab_trial_agreement"), args.patience)
+    print(f"Both versions agree on {agreement:.0%} of the alerts, which is far too little.\n", flush=True)
+    if agreement > 0.3:
+        sys.exit("FAILED: a useless model should not agree with the champion")
+
+    started = time.monotonic()
+    release("rollback", bad, "--config", args.config, "--reason", "drill")
+    print(f"The whole command took {time.monotonic() - started:.1f} s. Killing the worker again.", flush=True)
+    subprocess.run(args.kill, shell=True, check=True, capture_output=True)
+    before = releases.newest()
+    release("rollback", bad, "--config", args.config)
+    if releases.newest() != before or before.champion != good:
+        sys.exit("FAILED: a second rollback must not change anything")
+
+    expected = pq.read_metadata(f"{config['processed_dir']}/stream.parquet").num_rows
+    for table in ("predictions", "labels"):
+        wait_for(f"all {expected} {table}",
+                 lambda table=table: count(f"SELECT count(*) FROM {table}") == expected, args.patience)
+    print(f"\n{expected} purchases, each with one prediction and one label")
+    problems = {name: count(query) for name, query in CHECKS.items()}
+    for name, number in problems.items():
+        print(f"{number} {name}")
+    sys.exit("FAILED" if any(problems.values()) else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -27,10 +27,11 @@ from chaoslab.monitoring.monitor import (
     Results,
     measure,
     quality,
-    read_model,
+    scored_by,
 )
 from chaoslab.monitoring.monitor import step as monitor_step
 from chaoslab.replay.transactions import replay
+from chaoslab.serving.bundle import Bundle
 from chaoslab.serving.database import Database, Prediction
 from chaoslab.serving.schema import Label
 from chaoslab.serving.worker import step
@@ -71,7 +72,7 @@ def fill(database, count, first, last, *, fraud=0.1, good=True, version="1", lab
     if scored:
         database.save([
             Prediction(ids[i], "card", times[i], rows[i], float(scores[i]), bool(scores[i] > 0.5),
-                       version, 0, start + i)
+                       version, None, None, None, 1, 0, start + i)
             for i in range(count)
         ], [])
     if labelled:
@@ -80,9 +81,27 @@ def fill(database, count, first, last, *, fraud=0.1, good=True, version="1", lab
     return is_fraud, scores
 
 
-@pytest.fixture
-def database(database_url):
-    return Database(database_url)
+def fill_trial(database, count, first, last, release, *, agree=True, failed=0, start=50_000, labelled=True):
+    """Both versions score every purchase, and the canary (version 2) answers every fourth one."""
+    rng, times = np.random.default_rng(start), evenly(count, first, last)
+    is_fraud = rng.random(count) < 0.1
+    old = rng.random(count) * 0.6 + np.where(is_fraud, 0.4, 0)
+    new = old if agree else rng.random(count)
+    rows, stored = inputs(rng, times).to_dict("records"), []
+    for i in range(count):
+        champion, canary = ((float(s[i]), bool(s[i] > 0.5), v) for s, v in ((old, "1"), (new, "2")))
+        if i < failed:
+            answer = (*champion, "2", None, None)
+        else:
+            counts, other = (canary, champion) if i % 4 == 0 else (champion, canary)
+            answer = (*counts, other[2], other[0], other[1])
+        stored.append(Prediction(f"t-{start + i}", "card", times[i], rows[i], *answer, release.id, 0, start + i))
+    database.save(stored, [])
+    if labelled:
+        database.save_labels([
+            Label(txn_id=f"t-{start + i}", is_fraud=is_fraud[i], ts=times[i] + WEEK) for i in range(count)
+        ])
+    return is_fraud, old, new
 
 
 @pytest.fixture(scope="module")
@@ -90,17 +109,30 @@ def model():
     """Facts about version 1, and the normal data it was validated on."""
     rng, times = np.random.default_rng(99), evenly(20_000, NOW - 20 * DAY, NOW)
     normal = inputs(rng, times).assign(score=rng.random(20_000))
-    return {"version": "1", "test_pr_auc": 0.9}, make_reference(normal, pd.Series(times))
+    info = {"model": "fraud-unit", "version": "1", "run_id": "a", "test_pr_auc": 0.9}
+    return Bundle(info, make_reference(normal, pd.Series(times)), b"")
 
 
 @pytest.fixture
-def published(database, model):
+def started(database, releases, model):
+    """Version 1 is the champion."""
+    return releases.start(model)
+
+
+@pytest.fixture
+def trial(started, releases, model):
+    """Version 2 is on trial."""
+    return releases.canary(model._replace(info={**model.info, "version": "2", "run_id": "b"}), 0.25)
+
+
+@pytest.fixture
+def published(database, started):
     """What Prometheus would read after one round of measuring."""
 
     def _published(name, now=NOW, silent=0, **labels):
         results, registry = Results(), CollectorRegistry()
         registry.register(results)
-        results.update(measure(database, now, *model, silent=silent))
+        results.update(measure(database, now, silent))
         return registry.get_sample_value(f"chaoslab_{name}", labels)
 
     return _published
@@ -130,10 +162,12 @@ def test_too_few_frauds_give_no_number_instead_of_a_random_one(database, publish
     assert 0 < published("label_window_frauds", model_version="1") < 20
 
 
-def test_every_model_version_is_measured_on_its_own(database, published):
-    fill(database, 600, NOW - 2 * WEEK, NOW - WEEK, version="1")
-    fill(database, 600, NOW - 2 * WEEK, NOW - WEEK, version="2", good=False, start=10_000)
-    assert published("live_pr_auc", model_version="1") > 0.5 > published("live_pr_auc", model_version="2")
+def test_live_accuracy_is_the_champions_on_everything_it_scored(database, published, trial):
+    """Also where the version on trial answered, because the champion scored those as well."""
+    is_fraud, old, _ = fill_trial(database, 700, NOW - 2 * WEEK, NOW - WEEK, trial, agree=False)
+    assert published("live_pr_auc", model_version="1") == pytest.approx(average_precision_score(is_fraud, old))
+    assert published("live_pr_auc", model_version="2") is None
+    assert published("live_recall", model_version="1") == pytest.approx((old[is_fraud] > 0.5).mean())
 
 
 def test_a_version_with_too_little_data_is_still_counted(database, published):
@@ -277,7 +311,7 @@ def test_a_wrong_hour_shows_and_missing_hours_do_not(database, published):
     assert published("wrong_hour_share") == pytest.approx(0.5, abs=0.01)
 
 
-def test_a_very_busy_week_is_read_completely(database):
+def test_a_very_busy_week_is_read_completely(database, started):
     """It is read in pieces, because all of it at once would need too much memory."""
     _, scores = fill(database, 25_000, NOW - WEEK, NOW, labelled=False)
     week = database.scored(NOW - WEEK, NOW).sort_values("event_time")
@@ -288,6 +322,62 @@ def test_a_very_busy_week_is_read_completely(database):
 def test_every_input_is_watched_in_exactly_one_way():
     by_drift = [f for features in DRIFT_INPUTS.values() for f in features]
     assert sorted([*by_drift, "hour"]) == sorted(FEATURES)
+
+
+# ---- a new version on trial --------------------------------------------------------------------
+
+
+def test_two_versions_are_compared_by_the_alerts_they_would_raise(database, published, trial):
+    _, old, new = fill_trial(database, 400, NOW - 3 * DAY, NOW, trial, agree=False, labelled=False)
+    old, new = old > 0.5, new > 0.5
+    counts = {"both": (old & new).sum(), "champion": (old & ~new).sum(), "canary": (new & ~old).sum()}
+    assert {who: published("trial_alerts", raised_by=who) for who in counts} == counts
+    assert published("trial_agreement") == pytest.approx(counts["both"] / sum(counts.values()))
+    assert published("trial_purchases") == 400
+
+
+def test_the_same_model_agrees_completely_and_few_alerts_give_no_number(database, published, trial):
+    fill_trial(database, 40, NOW - 3 * DAY, NOW, trial, labelled=False)
+    assert published("trial_agreement") is None
+    fill_trial(database, 400, NOW - 3 * DAY, NOW, trial, labelled=False, start=60_000)
+    assert published("trial_agreement") == 1
+
+
+def test_failures_of_the_new_version_are_counted_and_not_compared(database, published, trial):
+    fill_trial(database, 400, NOW - 3 * DAY, NOW, trial, failed=30, labelled=False)
+    assert published("trial_failures") == 30 and published("trial_purchases") == 370
+
+
+def test_after_a_rollback_late_labels_still_show_who_was_right(database, published, trial, releases):
+    is_fraud, old, new = fill_trial(database, 700, NOW - 2 * WEEK, NOW - WEEK, trial, agree=False)
+    releases.rollback("2")
+    assert published("trial_agreement") is None and published("trial_purchases") is None
+    for role, version, scores in (("champion", "1", old), ("canary", "2", new)):
+        assert published("trial_pr_auc", role=role, model_version=version) == pytest.approx(
+            average_precision_score(is_fraud, scores)
+        )
+
+
+def test_a_promoted_version_is_judged_at_once_on_what_it_scored_on_trial(database, published, trial, releases):
+    is_fraud, _, new = fill_trial(database, 700, NOW - 2 * WEEK, NOW - WEEK, trial, agree=False)
+    releases.promote("2")
+    assert published("live_pr_auc", model_version="2") == pytest.approx(average_precision_score(is_fraud, new))
+    assert published("live_pr_auc", model_version="1") is None
+
+
+def test_one_round_of_numbers_never_mixes_two_releases(database, trial, releases, monkeypatch):
+    fill_trial(database, 400, NOW - 3 * DAY, NOW, trial, labelled=False)
+    labelled = database.labelled
+
+    def slowly(*args):
+        releases.rollback("2")  # someone rolls back in the middle of the round
+        return labelled(*args)
+
+    monkeypatch.setattr(database, "labelled", slowly)
+    names = {metric.name for metric in measure(database, NOW)}
+    assert "chaoslab_trial_agreement" in names
+    monkeypatch.undo()
+    assert "chaoslab_trial_agreement" not in {metric.name for metric in measure(database, NOW)}
 
 
 # ---- running -----------------------------------------------------------------------------------
@@ -400,23 +490,23 @@ def test_labels_are_read_again_if_the_monitor_dies_while_storing_them(
     assert query("SELECT count(*) FROM labels") == [(1,)]
 
 
-def test_it_keeps_measuring_when_no_labels_arrive(database, topics, bundle):
+def test_it_keeps_measuring_when_no_labels_arrive(database, topics, started):
     """Otherwise the last numbers would stay, exactly when something is wrong."""
     fill(database, 100, NOW - DAY, NOW, labelled=False)
     send(topics.transactions, b"{}", headers=replay_headers(NOW))
     labels = LabelCollector(KAFKA, topics.labels, database)
     clock, results, registry = SimulatedClock(KAFKA, topics), Results(), CollectorRegistry()
     registry.register(results)
-    due = monitor_step(labels, clock, results, bundle, due=0)
+    due = monitor_step(labels, clock, results, due=0)
     assert registry.get_sample_value("chaoslab_purchases_last_day", {"model_version": "1"}) == 100
     send(topics.transactions, b"{}", headers=replay_headers(NOW + DAY))
-    assert monitor_step(labels, clock, results, bundle, due) == due  # not yet
-    monitor_step(labels, clock, results, bundle, due=0)
+    assert monitor_step(labels, clock, results, due) == due  # not yet
+    monitor_step(labels, clock, results, due=0)
     labels.consumer.close()
     assert registry.get_sample_value("chaoslab_purchases_last_day", {"model_version": "1"}) == 0
 
 
-def test_after_a_break_it_reads_all_waiting_labels_before_it_measures(database, topics, bundle):
+def test_after_a_break_it_reads_all_waiting_labels_before_it_measures(database, topics, started):
     """Otherwise every waiting label would count as lost, and the accuracy would be wrong."""
     fill(database, 5_000, NOW - 2 * WEEK, NOW - WEEK, labelled=False)
     times = evenly(5_000, NOW - 2 * WEEK, NOW - WEEK)
@@ -426,7 +516,7 @@ def test_after_a_break_it_reads_all_waiting_labels_before_it_measures(database, 
     labels = LabelCollector(KAFKA, topics.labels, database)
     results, registry = Results(), CollectorRegistry()
     registry.register(results)
-    monitor_step(labels, SimulatedClock(KAFKA, topics), results, bundle, due=0)
+    monitor_step(labels, SimulatedClock(KAFKA, topics), results, due=0)
     labels.consumer.close()
     assert registry.get_sample_value("chaoslab_labels_overdue") == 0
     assert registry.get_sample_value("chaoslab_label_window_purchases", {"model_version": "1"}) == 5_000
@@ -455,7 +545,7 @@ def test_if_postgresql_is_emptied_the_labels_are_rebuilt_from_kafka(
 ):
     send(topics.labels, label("a"), label("b"))
     assert read_labels(database, topics, 2) == 2
-    database._connection.execute("DROP TABLE labels, label_positions, predictions, rejected_events")
+    database._connection.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
     assert read_labels(Database(database_url), topics, 2) == 2
     assert query("SELECT txn_id FROM labels ORDER BY 1") == [("a",), ("b",)]
 
@@ -501,8 +591,16 @@ def test_the_clock_says_how_long_the_replay_has_been_silent(topics):
     assert clock.look().silent < 10
 
 
+def test_an_empty_or_old_copy_does_not_confuse_the_clock(topics):
+    clock = SimulatedClock(KAFKA, topics)
+    send(topics.labels, b"{}", None, headers=replay_headers(NOW))
+    assert clock.look().now == NOW and clock.look().labels == {0: 1}
+    send(topics.labels, b"{}", headers=replay_headers(NOW - DAY))
+    assert clock.look().now == NOW
+
+
 def test_live_accuracy_of_a_whole_stream_equals_the_offline_one(
-    worker, topics, run, stream, bundle, offline
+    worker, topics, run, stream, scorer, offline
 ):
     """Replay, worker, late labels and monitor together, against one offline calculation."""
     purchases, database = pd.read_parquet(stream), worker.database
@@ -517,12 +615,13 @@ def test_live_accuracy_of_a_whole_stream_equals_the_offline_one(
 
     now = SimulatedClock(KAFKA, topics).now()
     window = purchases[purchases["ts"] > now - 2 * WEEK]
-    scores = worker.scorer.model.predict_proba(offline.loc[window["txn_id"], FEATURES])[:, 1]
+    scores = scorer.model.predict_proba(offline.loc[window["txn_id"], FEATURES])[:, 1]
     offline_result = evaluate(
         window["is_fraud"], scores, scores >= run["first"]["threshold"], window["ts"]
     )
-    assert quality(database.labelled(now - WEEK, now), min_frauds=1) == {"1": pytest.approx(offline_result)}
-    assert measure(database, now, *read_model(bundle))  # works with a really exported model
+    live = scored_by(database.labelled(now - WEEK, now), "1")
+    assert quality(live, min_frauds=1) == pytest.approx(offline_result)
+    assert measure(database, now)  # works with a really exported model
     assert count_of("events", outcome="scored") == before + len(purchases)
     assert REGISTRY.get_sample_value("chaoslab_delay_seconds_count") >= len(purchases)
 
@@ -546,11 +645,13 @@ def dashboard_queries():
     return [target["expr"] for panel in panels for target in panel.get("targets", [])]
 
 
-def test_the_dashboard_only_asks_for_numbers_that_exist(database, model):
+def test_the_dashboard_only_asks_for_numbers_that_exist(database, trial):
     """A renamed metric or label would silently leave its panel empty."""
     fill(database, 2_000, NOW - 2 * WEEK, NOW - WEEK)
     fill(database, 9_000, NOW - WEEK, NOW, labelled=False, start=10_000)
-    samples = [s for m in [*measure(database, NOW, *model), *REGISTRY.collect()] for s in m.samples]
+    fill_trial(database, 700, NOW - 2 * WEEK, NOW - WEEK, trial)
+    fill_trial(database, 700, NOW - WEEK, NOW, trial, labelled=False, start=60_000)
+    samples = [s for m in [*measure(database, NOW), *REGISTRY.collect()] for s in m.samples]
     prometheus = yaml.safe_load((DASHBOARD.parents[2] / "prometheus.yml").read_text())
     jobs = {job["job_name"]: job for job in prometheus["scrape_configs"]}
     kept = jobs["redpanda"]["metric_relabel_configs"][0]["regex"]
@@ -590,3 +691,18 @@ for name, label, values in (
         assert REGISTRY.get_sample_value(f"chaoslab_{name}_total", {label: value}) == 0, value
 """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("module, topics", [
+    ("serving.worker", ["transactions"]), ("monitoring.monitor", ["labels"]), ("serving.app", []),
+])
+def test_a_program_only_reports_on_the_topic_it_reads(module, topics):
+    """Otherwise the dashboard would show 0 wrong times while the program that counts them is down."""
+    code = f"""
+import chaoslab.{module}
+from prometheus_client import REGISTRY
+name = "chaoslab_wrong_time_total"
+print(*(s.labels["topic"] for m in REGISTRY.collect() for s in m.samples if s.name == name))
+"""
+    result = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
+    assert result.stdout.split() == topics
