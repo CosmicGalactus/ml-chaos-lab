@@ -62,7 +62,7 @@ def test_bad_events_are_set_aside_with_a_reason_and_the_rest_are_scored(worker, 
     counts = worker.process([
         Event(0, 0, garbage), Event(0, 1, json.dumps(no_amount).encode()), Event(0, 2, None), event(3),
     ])
-    assert counts == {"scored": 1, "rejected": 3}
+    assert counts == {"scored": 1, "invalid": 3}
     assert query("SELECT txn_id FROM predictions") == [("n3",)]
     rejected = query("SELECT reason, detail, payload FROM rejected_events ORDER BY kafka_offset")
     assert {r[0] for r in rejected} == {"invalid"}
@@ -96,7 +96,7 @@ def test_purchase_sent_twice_is_counted_once(worker, query):
 
 def test_purchase_older_than_the_cards_last_one_is_set_aside(worker, query):
     counts = worker.process([event(0), event(1, ts="2030-01-01T11:00:00")])
-    assert counts == {"scored": 1, "rejected": 1}
+    assert counts == {"scored": 1, "out_of_order": 1}
     assert query("SELECT kafka_offset, reason FROM rejected_events") == [(1, "out_of_order")]
 
 
@@ -110,7 +110,7 @@ def test_absurd_amounts_are_set_aside_instead_of_stopping_the_worker(worker, amo
     """Adding up huge amounts, or dividing by a tiny one, gives infinity. That cannot be stored,
     so the worker would fail again after every restart."""
     counts = worker.process([event(i, amount=amount) for i in range(3)] + [event(3)])
-    assert counts == {"scored": 1, "rejected": 3}
+    assert counts == {"scored": 1, "invalid": 3}
 
 
 def test_a_batch_that_does_not_follow_the_saved_history_is_refused(worker, query):

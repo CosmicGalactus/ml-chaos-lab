@@ -1,11 +1,14 @@
-"""Predictions in PostgreSQL. In week 4 the true labels will be joined to them."""
+"""Predictions in PostgreSQL, and the true labels that follow a week later."""
 
 import math
 from datetime import datetime
 from typing import NamedTuple
 
+import pandas as pd
 import psycopg
 from psycopg.types.json import Jsonb
+
+from chaoslab.serving.schema import Label
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS predictions (
@@ -20,6 +23,22 @@ CREATE TABLE IF NOT EXISTS predictions (
     kafka_offset    bigint NOT NULL,
     scored_at       timestamptz NOT NULL DEFAULT now(),    -- real clock
     UNIQUE (kafka_partition, kafka_offset)    -- one message, at most one prediction
+);
+CREATE INDEX IF NOT EXISTS predictions_event_time ON predictions (event_time);
+
+-- No foreign key: a purchase that was set aside has no prediction, but it still gets its label.
+CREATE TABLE IF NOT EXISTS labels (
+    txn_id          text PRIMARY KEY,
+    is_fraud        boolean NOT NULL,
+    known_at        timestamp NOT NULL,    -- simulated clock
+    received_at     timestamptz NOT NULL DEFAULT now()    -- real clock
+);
+CREATE INDEX IF NOT EXISTS labels_known_at ON labels (known_at);
+
+-- How far the labels have been read. Kept here so that it is saved, or lost, together with them.
+CREATE TABLE IF NOT EXISTS label_positions (
+    kafka_partition integer PRIMARY KEY,
+    kafka_offset    bigint NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS rejected_events (
@@ -58,6 +77,8 @@ class Database:
     def __init__(self, url: str) -> None:
         self._connection = psycopg.connect(url, autocommit=True, connect_timeout=5)
         with self._connection.transaction():
+            # Several programs may start at once, and creating the same table twice fails.
+            self._connection.execute("SELECT pg_advisory_xact_lock(1)")
             self._connection.execute(SCHEMA)
 
     def find(self, txn_ids: list[str]) -> dict[str, tuple[int, int]]:
@@ -82,6 +103,60 @@ class Database:
                 " ON CONFLICT (kafka_partition, kafka_offset) DO NOTHING",
                 rejections,
             )
+
+    def save_labels(self, labels: list[Label], positions: dict[int, int]) -> None:
+        """Store labels and the last offset they include, per partition: all of it or nothing.
+
+        A label that is already known stays as it is.
+        """
+        with self._connection.transaction(), self._connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO labels (txn_id, is_fraud, known_at) VALUES (%s, %s, %s)"
+                " ON CONFLICT (txn_id) DO NOTHING",
+                [(label.txn_id, label.is_fraud, label.ts) for label in labels],
+            )
+            cursor.executemany(
+                "INSERT INTO label_positions VALUES (%s, %s) ON CONFLICT (kafka_partition)"
+                " DO UPDATE SET kafka_offset = EXCLUDED.kafka_offset",
+                list(positions.items()),
+            )
+
+    def label_position(self, partition: int) -> int | None:
+        """The offset of the last label stored from this partition, if there is one."""
+        row = self._connection.execute(
+            "SELECT kafka_offset FROM label_positions WHERE kafka_partition = %s", [partition]
+        ).fetchone()
+        return row and row[0]
+
+    def scored(self, after: datetime, until: datetime) -> pd.DataFrame:
+        """What the model saw and answered in a stretch of simulated time."""
+        return self._table(
+            "SELECT event_time, features, score, alert, model_version FROM predictions"
+            " WHERE event_time > %s AND event_time <= %s",
+            [after, until],
+        )
+
+    def labelled(self, after: datetime, until: datetime) -> pd.DataFrame:
+        """Purchases whose label became known in that time, whether they were scored or not."""
+        return self._table(
+            "SELECT is_fraud, event_time, score, alert, model_version"
+            " FROM labels LEFT JOIN predictions USING (txn_id)"
+            " WHERE known_at > %s AND known_at <= %s",
+            [after, until],
+        )
+
+    def count_unlabelled(self, after: datetime, until: datetime) -> int:
+        """Purchases from a stretch of simulated time whose label has not arrived."""
+        [count] = self._connection.execute(
+            "SELECT count(*) FROM predictions LEFT JOIN labels USING (txn_id)"
+            " WHERE event_time > %s AND event_time <= %s AND labels.txn_id IS NULL",
+            [after, until],
+        ).fetchone()
+        return count
+
+    def _table(self, query: str, values) -> pd.DataFrame:
+        cursor = self._connection.execute(query, values)
+        return pd.DataFrame(cursor.fetchall(), columns=[column.name for column in cursor.description])
 
 
 def _json(features: dict) -> Jsonb:

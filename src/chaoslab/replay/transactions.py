@@ -1,112 +1,164 @@
-"""Replay the held-back transactions as if they were happening now.
+"""Replay the held-back transactions as if they were happening now, and their labels a week later.
 
-By default one simulated day takes one real minute. The fraud labels are never sent: in real
-life nobody knows yet which purchases are fraud.
+By default one simulated day takes one real minute. A purchase never carries its label, because in
+real life nobody knows yet whether it is fraud. The label follows seven simulated days later on a
+topic of its own, the way a bank learns about fraud once customers complain.
 
     python -m chaoslab.replay.transactions
 """
 
+import heapq
 import json
 import logging
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import pyarrow.parquet as pq
-from confluent_kafka import Consumer, KafkaException, Message, Producer, TopicPartition
+from confluent_kafka import Consumer, KafkaException, Message, Producer
 
 from chaoslab import settings
-from chaoslab.stream import PARTITIONS, TOPIC, create_topic
+from chaoslab.stream import (
+    LABEL_DELAY,
+    PARTITIONS,
+    TOPICS,
+    Topics,
+    create_topic,
+    is_from_replay,
+    newest_messages,
+    open_viewer,
+    replay_headers,
+)
 
-OWN = ("sender", b"replay")  # a header on every message, to tell ours from anyone else's
 LOOK_BACK = 1_000
 
 log = logging.getLogger("replay")
 
 
-def read_rows(path: str | Path, after: tuple[str, str] | None = None) -> Iterator[dict]:
-    """Purchases in time order without their labels, starting after the given (time, id)."""
-    file = pq.ParquetFile(path)
-    columns = [name for name in file.schema_arrow.names if name != "is_fraud"]
-    for batch in file.iter_batches(batch_size=5_000, columns=columns):
-        for row in batch.to_pylist():
-            if after is None or (row["ts"].isoformat(), row["txn_id"]) > after:
-                yield row
+class Outgoing(NamedTuple):
+    due: datetime  # simulated time
+    txn_id: str
+    topic: str
+    key: str
+    value: bytes
 
 
-def encode(row: dict) -> bytes:
-    dates = {"ts": row["ts"].isoformat(), "dob": row["dob"].date().isoformat()}
-    return json.dumps({**row, **dates}).encode()
+def timeline(
+    path: str | Path, topics: Topics, after: Mapping[str, tuple[str, str] | None] | None = None
+) -> Iterator[Outgoing]:
+    """Purchases and labels together, in the order in which the bank gets to know them.
+
+    `after` holds the (time, id) of the last message that each topic already has.
+    """
+    after = after or {}
+    return heapq.merge(
+        _purchases(path, topics.transactions, after.get(topics.transactions)),
+        _labels(path, topics.labels, after.get(topics.labels)),
+        key=lambda message: message.due,
+    )
+
+
+def _purchases(path, topic, after) -> Iterator[Outgoing]:
+    for row in _rows(path):
+        due, txn_id = row["ts"], row["txn_id"]
+        if after is None or (due.isoformat(), txn_id) > after:
+            del row["is_fraud"]
+            dates = {"ts": due.isoformat(), "dob": row["dob"].date().isoformat()}
+            yield Outgoing(due, txn_id, topic, row["card"], _encode({**row, **dates}))
+
+
+def _labels(path, topic, after) -> Iterator[Outgoing]:
+    for row in _rows(path):
+        due, txn_id = row["ts"] + LABEL_DELAY, row["txn_id"]
+        if after is None or (due.isoformat(), txn_id) > after:
+            label = {"txn_id": txn_id, "is_fraud": bool(row["is_fraud"]), "ts": due.isoformat()}
+            yield Outgoing(due, txn_id, topic, txn_id, _encode(label))
+
+
+def _rows(path: str | Path) -> Iterator[dict]:
+    """The stream block in time order, read bit by bit to save memory."""
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=5_000):
+        yield from batch.to_pylist()
+
+
+def _encode(event: dict) -> bytes:
+    return json.dumps(event).encode()
 
 
 def paced(
-    rows: Iterable[dict],
+    messages: Iterable[Outgoing],
     speed: float,
+    start: datetime | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-) -> Iterator[dict]:
-    """Hand over each row when its moment comes. Speed 1440 turns a day into a minute."""
-    started = first = None
-    for row in rows:
-        if first is None:
-            started, first = clock(), row["ts"]
+) -> Iterator[Outgoing]:
+    """Hand over each message when it is due. Speed 1440 turns a day into a minute.
+
+    `start` is the simulated time right now, by default that of the first message. Whatever was
+    due before it goes out at once.
+    """
+    began = None
+    for message in messages:
+        if began is None:
+            began, start = clock(), start or message.due
         # Always measured from the start, so small delays are caught up and never add up.
-        wait = started + (row["ts"] - first).total_seconds() / speed - clock()
+        wait = began + (message.due - start).total_seconds() / speed - clock()
         if wait > 0:
             sleep(wait)
-        yield row
+        yield message
 
 
 def last_delivered(servers: str, topic: str) -> tuple[str, str] | None:
-    """The (time, id) up to which the topic surely has every purchase, or None.
+    """The (time, id) up to which the topic surely has every message, or None.
 
-    Purchases are sent in time order and each partition keeps that order, so a partition is
+    Messages are sent in time order and each partition keeps that order, so a partition is
     complete up to its own last message. The whole topic is then complete up to the earliest
-    of those. Continuing from there may resend a few purchases, which the worker ignores,
-    but it can never skip one.
+    of those. Continuing from there may resend a few, which their readers ignore, but it can
+    never skip one.
 
     Only the replay's own messages count, since anyone else's could be broken or misdated. If a
     partition has none among its newest ones, everything is sent again, which is slow but safe.
     """
-    consumer = Consumer({"bootstrap.servers": servers, "group.id": "replay-resume"})
+    viewer = open_viewer(servers, "replay-resume")
     try:
         ends = []
         for partition in range(PARTITIONS):
-            newest = _newest_own_message(consumer, topic, partition)
+            newest = _newest_own_message(viewer, topic, partition)
             if newest is None:
                 return None
             event = json.loads(newest.value())
             ends.append((event["ts"], event["txn_id"]))
         return min(ends)
     finally:
-        consumer.close()
+        viewer.close()
 
 
-def _newest_own_message(consumer: Consumer, topic: str, partition: int) -> Message | None:
-    _, end = consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
-    position, newest = max(0, end - LOOK_BACK), None
-    consumer.assign([TopicPartition(topic, partition, position)])
-    while position < end:
-        message = consumer.poll(10)
-        if message is None:
-            raise TimeoutError(f"Could not read the end of partition {partition}")
-        if message.error():
-            raise KafkaException(message.error())
-        if OWN in (message.headers() or []):
+def _newest_own_message(viewer: Consumer, topic: str, partition: int) -> Message | None:
+    newest = None
+    for message in newest_messages(viewer, topic, partition, LOOK_BACK):
+        if is_from_replay(message):
             newest = message
-        position = message.offset() + 1
     return newest
 
 
-def replay(path: str | Path, servers: str, topic: str = TOPIC, speed: float = 1440) -> int:
-    """Send every purchase the topic does not surely have yet. Returns how many were sent.
+def replay(
+    path: str | Path, servers: str, topics: Topics = TOPICS, speed: float = 1440
+) -> Counter:
+    """Send everything the topics do not surely have yet. Returns how many went to each topic.
 
     If this fails or is stopped halfway, just run it again. It never trusts its own memory of
     what was sent; it looks at what really arrived.
     """
-    create_topic(servers, topic)
-    after = last_delivered(servers, topic)
-    log.info("starting %s", f"after {after[0]}" if after else "from the beginning")
+    for topic in topics:
+        create_topic(servers, topic)
+    after = {topic: last_delivered(servers, topic) for topic in topics}
+    # The simulated time goes on from the newest message. Without this, old labels that are sent
+    # again would turn the clock back a week.
+    start = max((datetime.fromisoformat(ts) for ts, _ in filter(None, after.values())), default=None)
+    log.info("starting %s", f"at {start}" if start else "from the beginning")
 
     failures = []
 
@@ -116,16 +168,23 @@ def replay(path: str | Path, servers: str, topic: str = TOPIC, speed: float = 14
 
     # Idempotence keeps the order, drops duplicates when the client retries, and stops with an
     # error if Kafka ever loses a message it had confirmed.
-    producer = Producer({"bootstrap.servers": servers, "enable.idempotence": True})
-    sent, day = 0, None
-    for row in paced(read_rows(path, after), speed):
-        if row["ts"].date() != day:
-            day = row["ts"].date()
-            log.info("simulated day %s, %d sent so far", day, sent)
+    # It never gives up on a message. Otherwise, after a long outage, a later one could arrive
+    # while an earlier one is dropped, and resuming would not notice the gap.
+    producer = Producer({
+        "bootstrap.servers": servers, "enable.idempotence": True, "message.timeout.ms": 0,
+    })
+    sent, day, simulated_time = Counter(), None, start
+    for message in paced(timeline(path, topics, after), speed, start):
+        # An overdue message goes out now, so it does not turn the clock back.
+        simulated_time = max(simulated_time or message.due, message.due)
+        if message.due.date() != day:
+            day = message.due.date()
+            log.info("simulated day %s, sent so far: %s", day, _describe(sent))
         while True:
             try:
                 producer.produce(
-                    topic, encode(row), row["card"], on_delivery=delivered, headers=[OWN]
+                    message.topic, message.value, message.key,
+                    on_delivery=delivered, headers=replay_headers(simulated_time),
                 )
                 break
             except BufferError:  # the local queue is full, so let it drain a little
@@ -133,18 +192,22 @@ def replay(path: str | Path, servers: str, topic: str = TOPIC, speed: float = 14
         producer.poll(0)
         if failures:
             raise KafkaException(failures[0])
-        sent += 1
+        sent[message.topic] += 1
     undelivered = producer.flush(30)
     if failures or undelivered:
-        raise RuntimeError(f"{len(failures) + undelivered} purchases could not be delivered")
+        raise RuntimeError(f"{len(failures) + undelivered} messages could not be delivered")
     return sent
+
+
+def _describe(sent: Counter) -> str:
+    return ", ".join(f"{count} {topic}" for topic, count in sent.items()) or "nothing"
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     path = Path(settings.DATA_DIR) / "stream.parquet"
     sent = replay(path, settings.KAFKA_SERVERS, speed=settings.REPLAY_SPEED)
-    log.info("finished: the stream is complete, %d sent in this run", sent)
+    log.info("finished: the stream is complete. Sent in this run: %s", _describe(sent))
 
 
 if __name__ == "__main__":

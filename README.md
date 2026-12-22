@@ -3,8 +3,10 @@
 A fraud detection platform that gets broken on purpose, to measure how well it detects,
 diagnoses and repairs its own failures.
 
-**Status: week 3 of 10.** A live stream of transactions is scored continuously through Kafka,
-Redis and PostgreSQL. There is no monitoring, fault injection or AI investigator yet.
+**Status: week 4 of 10.** A live stream of transactions is scored continuously, and a dashboard
+shows whether the model still works. There is no fault injection or AI investigator yet.
+
+![The dashboard during a replay: live PR-AUC, drift and service health](docs/dashboard.png)
 
 The data is **simulated**: the Sparkov credit card dataset, not real bank transactions.
 
@@ -46,7 +48,7 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
 
 5. Compare runs in a browser: `mlflow ui --backend-store-uri sqlite:///mlflow.db`
 
-6. Start the whole platform (give Docker about 3 GB of memory):
+6. Start the whole platform (give Docker about 3 GB of memory and 8 GB of disk space):
 
    ```bash
    python -m chaoslab.serving.export --config configs/real.yaml
@@ -54,17 +56,21 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
    ```
 
    The newest 15% of the data now arrives as if it were happening live, one simulated day per
-   minute. All 90 days take an hour and a half. For a day every six seconds, put
-   `REPLAY_SPEED=14400` in front of the second command.
+   minute. All 90 days, and the last labels a week later, take about 97 minutes. For a day every six
+   seconds, put `REPLAY_SPEED=14400` in front of the second command.
 
-7. Watch the predictions arrive:
+7. Open the dashboard at <http://localhost:3000>. The live PR-AUC appears after about eight
+   simulated days, because each label arrives a week after its purchase. The (i) next to every
+   title explains the number.
+
+   You can also watch the predictions themselves:
 
    ```bash
    docker compose logs -f worker replay
    docker compose exec postgres psql -U chaoslab -c "SELECT event_time, card, score, alert FROM predictions ORDER BY event_time DESC LIMIT 5"
    ```
 
-   You can also ask for a single score at <http://localhost:8000/docs>.
+   Or ask for a single score at <http://localhost:8000/docs>.
 
 8. Stop it with `docker compose down`. The next start continues where it stopped. To erase the
    stream and all predictions and begin again, use `docker compose down -v`. You need this after
@@ -73,9 +79,10 @@ You need Python 3.11 or newer. On a Mac, LightGBM also needs `brew install libom
 ## How it works
 
 ```
-held-back data -> replay -> Kafka -> worker -> PostgreSQL (predictions, rejected events)
-                                       |
-                                     Redis (card history) -> API (only reads)
+replay -- purchases -------------> Kafka -> worker -> PostgreSQL -> monitor -> Prometheus -> Grafana
+       -- labels, 7 days later --> Kafka ------------------------------^
+
+                                            worker <-> Redis (card history) -> API (only reads)
 ```
 
 Kafka here means Redpanda, a lighter server that speaks the same protocol.
@@ -88,11 +95,13 @@ Kafka here means Redpanda, a lighter server that speaks the same protocol.
 | Features | `features/card.py` | 12 features, using only each card's past |
 | Train | `training/train.py` | Logistic regression against LightGBM; registers the winner |
 | Export | `serving/export.py` | Copies the champion model out of MLflow for the worker and the API |
-| Replay | `replay/transactions.py` | Sends the held-back purchases to Kafka in simulated time, without labels |
+| Replay | `replay/transactions.py` | Sends the held-back purchases to Kafka in simulated time, and each label 7 days later |
 | Stream | `serving/worker.py` | Scores every purchase in Kafka and updates the card's history |
-| Store | `serving/card_store.py`, `serving/database.py` | Card history in Redis, predictions in PostgreSQL |
+| Store | `serving/card_store.py`, `serving/database.py` | Card history in Redis, predictions and labels in PostgreSQL |
 | Serve | `serving/app.py` | Scores one purchase on request, without changing anything |
 | Score | `training/metrics.py` | PR-AUC, and recall within a daily alert budget |
+| Monitor | `monitoring/monitor.py`, `monitoring/drift.py` | Measures live accuracy and drift for Prometheus |
+| Show | `deploy/` | Prometheus settings and the Grafana dashboard |
 
 ## Design decisions
 
@@ -174,8 +183,11 @@ Test data was opened a second time to report this score, but the setting was cho
   still accepted, and later ones on that card are then set aside as out of order.
 - **Any other failure stops the worker on purpose.** Docker restarts it, and it recovers the same
   way every time. There is no separate, rarely tested code path for errors.
-- **Kafka writes to disk before it confirms.** By default Redpanda confirms first. Killing it three
-  times lost 19 to 48 confirmed messages each time; with this setting it lost none.
+- **Kafka writes to disk before it confirms.** The Redpanda image comes with two shortcuts for
+  development, and both are off here. It confirms messages before writing them: killing it three
+  times lost 19 to 48 confirmed messages each time, and now loses none. And it never flushes the
+  disk, which matters when the whole computer goes down: 300 confirmed messages now cause 327
+  flushes instead of 0. A real power cut was not tested.
 
 ## Week 3 results
 
@@ -211,21 +223,87 @@ An earlier run found two real problems, both fixed since:
   gone. Workers now keep a fixed name, so a restarted one gets its work back at once.
 - **Redpanda lost messages it had confirmed.** It now writes to disk first.
 
-One worker scores 7,000 to 8,000 purchases a second on this laptop. More can share the cards, up to
-three: `docker compose up -d --scale worker=3`. In a test with three, one was killed and another
+One worker scores 7,000 to 11,000 purchases a second, depending on what else the laptop is doing.
+More can share the cards, up to three: `docker compose up -d --scale worker=3`. In a test with three, one was killed and another
 removed for good. The others took over its cards after 12 seconds, and the results were again
 identical, even though Redis and PostgreSQL had been emptied first and were rebuilt from Kafka.
 
 The worker also got 50,000 extreme, repeated and damaged purchases. None stopped it, and every one
 was scored, set aside or ignored as a repeat.
 
+## Monitoring decisions
+
+- **The same accuracy everywhere.** The monitor uses the training code's `evaluate` function on live
+  purchases, and a test checks that a whole stream gives the same result live and offline.
+- **Labels arrive a week late, as in real life.** A purchase never carries its label. So live
+  accuracy is always a week old, and drift is the early warning in between.
+- **The replay sets the clock.** It writes its simulated time on every message. So the clock keeps
+  running when the worker or the labels fall behind, and wrongly dated purchases cannot touch it.
+  The replay speed changes how often the monitor looks, but not what it sees.
+- **Rather no number than a misleading one.** PR-AUC covers 7 days, and only shows once 20 frauds
+  are labelled. Over a single day it swung between 0.39 and 1.00 although nothing was wrong. When
+  labels, purchases or the database stop, the numbers disappear instead of freezing.
+- **Missed frauds count as missed.** A purchase that was set aside has no score, so PR-AUC cannot
+  see it. "Frauds caught" includes its fraud, and the dashboard counts such purchases, as well as
+  labels that are overdue.
+- **Drift ignores harmless growth.** What people buy depends on the hour, so a sudden rush at noon
+  would look like drift. Every hour of the day therefore keeps its usual weight. Scores are only
+  compared with those of the same model version, because a new one differs even when it is good.
+- **Drift looks closely at the highest amounts**, where most fraud is. With ten equal groups alone,
+  cutting off all amounts at 137 went unnoticed, although PR-AUC fell from 0.98 to 0.68.
+- **Drift is measured with PSI, in a few lines of our own.** The current release of Evidently
+  (0.7.23) does not run with pandas 3. Compared once with an older pandas, both gave the same
+  result for merchant categories. For amounts that had risen by half, ours gave 0.24 and
+  Evidently 0.02: it uses bins of equal width, and a few huge amounts stretch them.
+
+## Week 4 results
+
+All 90 simulated days were replayed with no fault injected. This shows what normal looks like, which
+the alarm limits in week 7 will build on. The ranges come from looking every half hour of simulated
+time.
+
+| Measure | Range without any fault |
+|---|---|
+| Live PR-AUC over 7 days | 0.90 to 1.00 |
+| Recall / precision over 7 days | 0.90 to 1.00 / 0.26 to 0.88 |
+| Drift over 1 day: amount, category, hour, distance, amount against the card's average | up to 0.02 |
+| Drift over 1 day: age / model scores | up to 0.05 / 0.08 |
+| Drift over 7 days: number of purchases in a day / spending in a day | up to 0.65 / 0.37 |
+| Drift over 7 days: all other card activity | up to 0.19 |
+
+Every one of the 277,859 purchases got its prediction, and its correct label exactly 7 simulated days
+later. For the same labels, live and offline PR-AUC are identical. During the replay they differed by
+at most 0.002, because a few labels are always still on their way.
+
+The crash test was repeated with the monitor and Prometheus among the victims. All predictions and
+labels were complete and correct again, and neither ever paused for more than 5 seconds.
+
+**December is a harmless shift.** Purchases double overnight on 30 November, and drift in card
+activity jumps to 0.65. A rule like "retrain when drift passes 0.25" would fire. But the purchases
+themselves and the model's scores stay below 0.1, and live PR-AUC stays in its normal range.
+
+**The check reacts to faults, not to growth.** These changes were made to the real stream:
+
+| Change | Highest drift a day later |
+|---|---|
+| Ten times as many purchases (harmless) | 0.03 |
+| Amounts up by half, 20% of purchases in another category | 0.45 |
+| Amounts above 200 arrive ten times too high | 0.31 |
+| Amounts cut off at 137 | 0.33 |
+
+The data contains no fraud after 22 December, so live PR-AUC disappears at the end of the stream.
+
 ## Security
 
 This is a demo for one laptop, not a production system.
 
-- **Only this computer can connect.** Every port is bound to 127.0.0.1. That is why the API has no
-  login and Kafka and Redis have no password. Add both, and encryption, before exposing any of it.
-- **The app containers have few rights.** They run as a normal user with a read-only file system.
+- **Only this computer can connect.** Every port is bound to 127.0.0.1. That is why the API and
+  Prometheus have no login, and Kafka and Redis no password. Add both, and encryption, before
+  exposing any of it.
+- **Grafana has no accounts.** Visitors can look but not change anything. The dashboard comes from
+  a file in this repository.
+- **The containers have few rights.** Ours, Prometheus and Grafana run as normal users with a
+  read-only file system.
 - **Only load models you trained yourself.** The model file is read with joblib, which can run
   code hidden inside a file.
 - **Card numbers are stored as they are.** That is fine only because they are simulated. Real ones

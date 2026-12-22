@@ -1,0 +1,48 @@
+"""Ask the running Grafana for every number on the dashboard, and name the ones that are missing.
+
+A mistyped query or a service that Prometheus cannot reach would only leave a panel empty.
+
+    python deploy/check_dashboard.py [--skip drift_psi]
+"""
+
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+GRAFANA = "http://127.0.0.1:3000/api/datasources/proxy/uid/prometheus/api/v1/query?"
+DASHBOARD = Path(__file__).parent / "grafana/dashboards/chaoslab.json"
+SERVICES = ("worker", "monitor", "api", "redpanda")
+
+
+def ask(query: str) -> list:
+    # Looks back ten minutes, because some numbers rightly disappear when the stream ends.
+    query = f"last_over_time(({query.replace('$__rate_interval', '1m')})[10m:5s])"
+    with urllib.request.urlopen(GRAFANA + urllib.parse.urlencode({"query": query})) as answer:
+        return json.load(answer)["data"]["result"]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--skip", action="append", default=[], help="leave out queries with this text")
+    skip, failed = parser.parse_args().skip, 0
+    panels = json.loads(DASHBOARD.read_text())["panels"]
+    queries = {(p["title"], t["expr"]) for p in panels for t in p.get("targets", [])}
+    queries |= {(f"Service {name}", f'up{{job="{name}"}} == 1') for name in SERVICES}
+    for title, query in sorted(queries):
+        if any(text in query for text in skip):
+            continue
+        try:
+            problem = "" if ask(query) else "no data"
+        except urllib.error.HTTPError as error:
+            problem = f"refused: {error.read().decode()[:200]}"
+        failed += bool(problem)
+        print(f"{'MISSING' if problem else 'ok':8} {title}: {query[:90]} {problem}")
+    sys.exit(f"{failed} queries without an answer" if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

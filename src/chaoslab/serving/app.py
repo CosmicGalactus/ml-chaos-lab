@@ -8,6 +8,7 @@ where the worker records it, so recording it here as well would count it twice.
 
 import redis
 from fastapi import FastAPI, HTTPException
+from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
 from chaoslab import settings
@@ -28,6 +29,7 @@ def create_app(scorer: Scorer | None = None, cards: CardStore | None = None) -> 
     scorer = scorer or Scorer.load(settings.MODEL_DIR)
     cards = cards or CardStore(settings.REDIS_URL)
     app = FastAPI(title="ML Chaos Lab fraud API")
+    app.mount("/metrics", make_asgi_app())  # lets Prometheus see whether the API is up
 
     @app.get("/health")
     def health() -> dict:

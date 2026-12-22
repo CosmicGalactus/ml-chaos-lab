@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: files
+    allowUiUpdates: false   # the JSON file in this repository is the only source
+    updateIntervalSeconds: 15   # look for changes; signals from the Mac do not reach the container
+    options: {path: /etc/grafana/dashboards}

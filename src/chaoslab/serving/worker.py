@@ -4,13 +4,13 @@
 """
 
 import logging
-import socket
 import time
 from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaException
+import prometheus_client
+from confluent_kafka import Consumer, KafkaException
 from pydantic import ValidationError
 
 from chaoslab import settings
@@ -19,11 +19,21 @@ from chaoslab.serving.card_store import CardStore
 from chaoslab.serving.database import Database, Prediction, Rejection
 from chaoslab.serving.schema import Transaction
 from chaoslab.serving.scorer import Scorer
-from chaoslab.stream import TOPIC, create_topic
+from chaoslab.stream import TOPICS, create_topic, open_consumer
 
 BATCH_SIZE = 500
 WAIT_SECONDS = 0.2    # how long to collect a batch: longer is more efficient, but slower to react
 REPORT_SECONDS = 10
+
+EVENTS = prometheus_client.Counter(
+    "chaoslab_events_total", "Events read from Kafka, by what became of them", ["outcome"]
+)
+for outcome in ("scored", "invalid", "out_of_order", "duplicate"):
+    EVENTS.labels(outcome)  # start at zero, so the very first one already shows as a rise
+DELAY = prometheus_client.Histogram(
+    "chaoslab_delay_seconds", "From entering Kafka to being stored",
+    buckets=(0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1, 2, 5, 10, 30, 60, 300, 1800),
+)
 
 log = logging.getLogger("worker")
 
@@ -83,7 +93,8 @@ class Worker:
         positions = {event.partition: event.offset for event in events}
         self.cards.save(history, positions, batch_starts)
 
-        counts = Counter(scored=len(predictions), rejected=len(rejections))
+        counts = Counter(rejection.reason for rejection in rejections)
+        counts["scored"] = len(predictions)
         counts["duplicate"] = len(events) - counts.total()
         return +counts  # drops the zeros
 
@@ -102,31 +113,6 @@ def _explain(error: ValidationError) -> str:
     )
 
 
-def open_consumer(servers: str, cards: CardStore, topic: str = TOPIC) -> Consumer:
-    """Read the topic from wherever the saved card histories end."""
-
-    def start_after_saved_position(consumer, partitions) -> None:
-        for partition in partitions:
-            saved = cards.position(partition.partition)
-            partition.offset = OFFSET_BEGINNING if saved is None else saved + 1
-        consumer.assign(partitions)
-
-    consumer = Consumer({
-        "bootstrap.servers": servers,
-        "group.id": f"{topic}-worker",
-        # A restarted worker keeps its name, so Kafka gives it its partitions back at once. If a
-        # worker is gone for good, the others take over its partitions after ten seconds.
-        "group.instance.id": socket.gethostname(),
-        "session.timeout.ms": 10_000,
-        "enable.auto.commit": False,
-        # If the saved position is not in the topic, stop. Starting over quietly would mix two
-        # different streams into one history.
-        "auto.offset.reset": "error",
-    })
-    consumer.subscribe([topic], on_assign=start_after_saved_position)
-    return consumer
-
-
 def step(consumer: Consumer, worker: Worker) -> Counter:
     """Handle whatever has arrived. The counts are empty if nothing has."""
     messages = consumer.consume(BATCH_SIZE, timeout=WAIT_SECONDS)
@@ -136,6 +122,10 @@ def step(consumer: Consumer, worker: Worker) -> Counter:
     if not messages:
         return Counter()
     counts = worker.process([Event(m.partition(), m.offset(), m.value()) for m in messages])
+    for outcome, count in counts.items():
+        EVENTS.labels(outcome).inc(count)
+    for message in messages:
+        DELAY.observe(time.time() - message.timestamp()[1] / 1000)
     # Redis holds the real position. This only lets Kafka's own tools show how far behind we are.
     consumer.commit(asynchronous=True)
     return counts
@@ -152,9 +142,12 @@ def main() -> None:
     cards = CardStore(settings.REDIS_URL)
     if cards.seed(Path(settings.DATA_DIR) / "cards.json"):
         log.info("loaded the starting card histories into Redis")
-    create_topic(settings.KAFKA_SERVERS)
+    create_topic(settings.KAFKA_SERVERS, TOPICS.transactions)
     worker = Worker(scorer, cards, Database(settings.DATABASE_URL))
-    consumer = open_consumer(settings.KAFKA_SERVERS, cards)
+    consumer = open_consumer(
+        settings.KAFKA_SERVERS, TOPICS.transactions, "worker", last_offset=cards.position
+    )
+    prometheus_client.start_http_server(settings.WORKER_METRICS_PORT, settings.METRICS_HOST)
     log.info("scoring with %s v%s", scorer.info["model"], scorer.info["version"])
 
     totals, reported = Counter(), time.monotonic()
