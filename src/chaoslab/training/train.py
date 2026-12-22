@@ -6,6 +6,7 @@ With --shuffle-labels it trains a useless model on purpose, to practise replacin
 """
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -144,9 +145,10 @@ def train(
 
 
 def fault_version(config: dict, shuffle_labels: float, seed: int) -> str:
-    """The version trained on these mixed-up labels. It is trained once and then used again, so
-    repeated experiments get the very same model."""
-    name = f"{shuffle_labels}/{seed}"
+    """The version trained on these mixed-up labels of this data. It is trained once and then used
+    again, so repeated experiments get the very same model."""
+    data = hashlib.sha256((Path(config["processed_dir"]) / "train.parquet").read_bytes()).hexdigest()
+    name = f"{shuffle_labels}/{seed}/{data[:12]}"
     for version, tag in _fault_tags(config).items():
         if tag == name:
             return version

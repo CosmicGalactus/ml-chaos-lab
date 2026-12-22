@@ -126,7 +126,7 @@ k3d cluster delete chaoslab
 While the platform runs, one command injects a fault:
 
 ```bash
-python -m chaoslab.chaos.inject experiments/faults/data_drift.yaml
+python -m chaoslab.chaos.inject experiments/faults/data_drift.yaml --now
 ```
 
 | Config file | What happens | What the right answer would be |
@@ -136,8 +136,15 @@ python -m chaoslab.chaos.inject experiments/faults/data_drift.yaml
 | `data_drift.yaml` | Amounts rise, and one kind of shop becomes popular | Train again |
 
 Each file sets the strength (`low`, `medium` or `high`), the start, the duration and a random seed. The
-command stays until the fault is over; `--stop` ends it earlier. It writes what it did to
-`experiments/log.jsonl`. That log holds the answers, so nobody who looks for the cause may read it.
+command stays until the fault is over. If you close it, `--continue` goes on and `--stop` ends the
+fault.
+
+For an experiment that can be repeated exactly, erase the old data (`docker compose down -v`), start the
+platform and leave out `--now`. The fault then begins on the day in the file, whenever you typed the
+command.
+
+It writes what it did to `experiments/log.jsonl`. That log holds the answers, and so does MLflow, so
+nobody who looks for the cause may read them.
 
 ## How it works
 
@@ -392,11 +399,16 @@ Known limits:
 
 - **Faults come from outside, like real ones.** The replay changes the purchases before it sends them.
   A bad model takes the normal way of any release. The platform's own code has no fault mode.
-- **The same config gives the same experiment.** Whether a purchase is hit depends only on the seed and
-  its id, not on timing. The replay can crash in the middle, and a bad model is trained once and
-  then used again.
+- **The same config gives the same experiment.** A fault begins on a fixed day of the stream, and whether a
+  purchase is hit depends only on the seed and its id. The replay can crash in the middle, and a bad
+  model is trained once and then used again. Its release is the one thing that is not exact to the
+  purchase: in a test it came two simulated minutes after the planned time.
 - **The platform cannot peek.** Nothing about the fault appears in its logs, its database or the messages
-  in Kafka. Otherwise the AI investigator could look up the answer in week 8.
+  in Kafka. Otherwise the AI investigator could look up the answer in week 8. One thing would give a bad
+  model away: every version is stored with its test score. The investigator will not get to see it,
+  because the fault stands for a model that looked fine before its release.
+- **It cleans up after itself.** The command can be killed at any moment and another one can go on. A new
+  fault is refused while the bad model of an earlier one still runs.
 - **One fault at a time**, because two would have two causes.
 - **An old fault cannot strike again.** After the data is erased, the same simulated days come again. So a
   fault only counts for the stream it was made for.
@@ -414,13 +426,15 @@ are simulated and count from the start of the fault.
 | Bad model, high: all labels shuffled, for 4 days | 3% agreement on alerts after 13 hours | Nothing else stood out within the 10% it answered |
 | Data drift, medium: amounts up by half, 20% moved to another category, for 4 days | Drift above 0.1 after 19 hours | Alerts rose from at most 23 to 69 a day. PR-AUC fell from 0.98 to 0.71 a week later |
 
-No fault moved the signals of another one, which is what the rules in week 7 and the investigator in week
-8 will need. This is one run with one seed each. The first signs are read off graphs with one point in
+Each fault had a first sign of its own, which is what the rules in week 7 and the investigator in week 8
+will need. Later signs overlap: both a broken schema and drift lower "Frauds caught". This is one run with one seed each. The first signs are read off graphs with one point in
 ten simulated hours, so they are rough.
 
 **Exactly as planned:** a separate calculation from the config files alone predicted which of the 114,309
 purchases would be hit. All 10,916 were, and no other, although the replay was killed during the drift.
-All 872 purchases without an amount were set aside, and nothing else was.
+All 872 purchases without an amount were set aside, and nothing else was. In a second test, the same
+config was used on two fresh streams, typed at different moments. Both times the same 753 purchases
+were hit.
 
 ## Week 5 results
 

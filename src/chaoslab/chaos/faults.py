@@ -10,7 +10,7 @@ database or the messages in Kafka.
 import hashlib
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -34,8 +34,10 @@ class Fault(BaseModel):
 
     type: Literal["bad_model", "broken_schema", "data_drift"]
     severity: Literal["low", "medium", "high"]
-    start_after_hours: float = Field(gt=0)  # simulated time, like everything here
-    duration_hours: float = Field(gt=0)
+    # In simulated time. The start counts from the beginning of the stream, not from the moment when
+    # someone types the command. Otherwise the same config would hit other purchases each time.
+    start_day: float = Field(ge=0)
+    duration_days: float = Field(gt=0)
     seed: int
 
 
@@ -46,6 +48,7 @@ def load_fault(path: str | Path) -> Fault:
 class Active(BaseModel):
     """A fault with its place in one stream."""
 
+    id: str
     fault: Fault
     start: datetime
     end: datetime
@@ -61,7 +64,7 @@ class Active(BaseModel):
     def read(cls, path: str | Path) -> "Active | None":
         try:
             return cls.model_validate_json(Path(path).read_text())
-        except (FileNotFoundError, ValidationError):
+        except (OSError, ValidationError):  # a problem here must never stop the replay
             return None
 
     def change(self, purchase: dict, made_at: datetime) -> dict:
@@ -115,9 +118,10 @@ class FaultFile:
 def stream_id(servers: str) -> str:
     """Kafka gets a new identity when its data is erased. After that, the same simulated days come
     again, and a fault from the old stream must not."""
-    return AdminClient({"bootstrap.servers": servers}).list_topics(timeout=10).cluster_id
-
-
-def window(now: datetime, fault: Fault) -> tuple[datetime, datetime]:
-    start = now + timedelta(hours=fault.start_after_hours)
-    return start, start + timedelta(hours=fault.duration_hours)
+    admin = AdminClient({"bootstrap.servers": servers})
+    for _ in range(60):
+        name = admin.list_topics(timeout=10).cluster_id
+        if name and not name.endswith("initializing"):  # what Redpanda says just after its first start
+            return name
+        time.sleep(0.5)
+    raise TimeoutError("Kafka does not say which cluster it is")
