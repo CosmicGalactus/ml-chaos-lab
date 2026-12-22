@@ -106,6 +106,9 @@ services:
 
   replay:   # plays the held-back transactions, then finishes
     <<: *app
+    volumes:
+      - ./data/processed/${DATASET:-real}:/data:ro
+      - ./experiments/active:/faults:ro   # faults that are injected on purpose, see src/chaoslab/chaos
     command: ["python", "-m", "chaoslab.replay.transactions"]
     restart: on-failure
     depends_on:

@@ -1,0 +1,5 @@
+type: bad_model
+severity: high      # low, medium or high
+start_day: 10       # simulated days after the first purchase of the stream
+duration_days: 4
+seed: 1             # another seed gives another fault of the same kind

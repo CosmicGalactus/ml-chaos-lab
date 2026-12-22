@@ -12,3 +12,6 @@ mlruns/
 mlartifacts/
 models/
 .k3d/
+experiments/active/*
+!experiments/active/.gitkeep
+experiments/log.jsonl

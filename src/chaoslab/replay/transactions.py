@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 from confluent_kafka import KafkaException, Message, Producer
 
 from chaoslab import settings
+from chaoslab.chaos.faults import FaultFile, stream_id
 from chaoslab.monitoring.clock import SimulatedClock
 from chaoslab.stream import (
     LABEL_DELAY,
@@ -47,27 +48,31 @@ class Outgoing(NamedTuple):
 
 
 def timeline(
-    path: str | Path, topics: Topics, after: Mapping[str, tuple[str, str] | None] | None = None
+    path: str | Path,
+    topics: Topics,
+    after: Mapping[str, tuple[str, str] | None] | None = None,
+    change: Callable[[dict, datetime], dict] = lambda purchase, _: purchase,
 ) -> Iterator[Outgoing]:
     """Purchases and labels together, in the order in which the bank gets to know them.
 
-    `after` holds the (time, id) of the last message that each topic already has.
+    `after` holds the (time, id) of the last message that each topic already has. `change` may alter
+    a purchase just before it is sent.
     """
     after = after or {}
     return heapq.merge(
-        _purchases(path, topics.transactions, after.get(topics.transactions)),
+        _purchases(path, topics.transactions, after.get(topics.transactions), change),
         _labels(path, topics.labels, after.get(topics.labels)),
         key=lambda message: message.due,
     )
 
 
-def _purchases(path, topic, after) -> Iterator[Outgoing]:
+def _purchases(path, topic, after, change) -> Iterator[Outgoing]:
     for row in _rows(path):
         due, txn_id = row["ts"], row["txn_id"]
         if after is None or (due.isoformat(), txn_id) > after:
             del row["is_fraud"]
             dates = {"ts": due.isoformat(), "dob": row["dob"].date().isoformat()}
-            yield Outgoing(due, txn_id, topic, row["card"], _encode({**row, **dates}))
+            yield Outgoing(due, txn_id, topic, row["card"], _encode(change({**row, **dates}, due)))
 
 
 def _labels(path, topic, after) -> Iterator[Outgoing]:
@@ -149,7 +154,11 @@ def _time_and_id(message: Message) -> tuple[str, str] | None:
 
 
 def replay(
-    path: str | Path, servers: str, topics: Topics = TOPICS, speed: float = 1440
+    path: str | Path,
+    servers: str,
+    topics: Topics = TOPICS,
+    speed: float = 1440,
+    fault_file: str | Path | None = None,
 ) -> Counter:
     """Send everything the topics do not surely have yet. Returns how many went to each topic.
 
@@ -178,7 +187,8 @@ def replay(
         "bootstrap.servers": servers, "enable.idempotence": True, "message.timeout.ms": 0,
     })
     sent, day, simulated_time = Counter(), None, start
-    for message in paced(timeline(path, topics, after), speed, start):
+    change = [FaultFile(fault_file, stream_id(servers)).change] if fault_file else []
+    for message in paced(timeline(path, topics, after, *change), speed, start):
         # An overdue message goes out now, so it does not turn the clock back.
         simulated_time = max(simulated_time or message.due, message.due)
         if message.due.date() != day:
@@ -210,7 +220,9 @@ def _describe(sent: Counter) -> str:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     path = Path(settings.DATA_DIR) / "stream.parquet"
-    sent = replay(path, settings.KAFKA_SERVERS, speed=settings.REPLAY_SPEED)
+    sent = replay(
+        path, settings.KAFKA_SERVERS, speed=settings.REPLAY_SPEED, fault_file=settings.FAULT_FILE
+    )
     log.info("finished: the stream is complete. Sent in this run: %s", _describe(sent))
 
 

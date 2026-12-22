@@ -49,6 +49,14 @@ def test_the_cluster_finds_the_databases_where_compose_puts_them():
     }
 
 
+def test_only_the_replay_can_see_the_faults():
+    """Whoever has to find the cause must not be able to look it up."""
+    settings = dict(line.split("=", 1) for line in (ROOT / "deploy/platform.env").read_text().splitlines() if "=" in line and line[0] != "#")
+    assert settings["FAULT_FILE"].startswith("/faults/")
+    assert [n for n, s in COMPOSE.items() if any(":/faults:ro" in str(v) for v in s.get("volumes", []))] == ["replay"]
+    assert "faults" not in str(CLUSTER["volumes"])
+
+
 def test_nothing_is_reachable_from_outside_this_computer():
     ports = [port for service in COMPOSE.values() for port in service.get("ports", [])]
     ports += [entry["port"] for entry in CLUSTER["ports"]]
