@@ -3,8 +3,9 @@
 A fraud detection platform that gets broken on purpose, to measure how well it detects,
 diagnoses and repairs its own failures.
 
-**Status: week 4 of 10.** A live stream of transactions is scored continuously, and a dashboard
-shows whether the model still works. There is no fault injection or AI investigator yet.
+**Status: week 5 of 10.** A live stream of transactions is scored continuously, a dashboard shows
+whether the model still works, and one command replaces a bad model. Kubernetes comes next. There is
+no fault injection or AI investigator yet.
 
 ![The dashboard during a replay: live PR-AUC, drift and service health](docs/dashboard.png)
 
@@ -73,7 +74,20 @@ You need Python 3.12 or newer. On a Mac, LightGBM also needs `brew install libom
 
    Or ask for a single score at <http://localhost:8000/docs>.
 
-8. Stop it with `docker compose down`. The next start continues where it stopped. To erase the
+8. Try a new model on the running platform. The last command is the one that matters: it stops a bad
+   version, and the one before it answers again.
+
+   ```bash
+   python -m chaoslab.training.train --config configs/real.yaml --shuffle-labels
+   python -m chaoslab.serving.release canary
+   python -m chaoslab.serving.release rollback 3
+   ```
+
+   `--shuffle-labels` makes a useless model on purpose. Without it, you get a normal one, and
+   `release promote 3` makes it the champion. Use the version number that the canary command prints.
+   `release status` shows what runs and what ran before.
+
+9. Stop it with `docker compose down`. The next start continues where it stopped. To erase the
    stream and all predictions and begin again, use `docker compose down -v`. You need this after
    changing the data, and the worker refuses to start until you do.
 
@@ -98,7 +112,9 @@ Kafka here means Redpanda, a lighter server that speaks the same protocol.
 | Split | `data/split.py` | Oldest 60% train, 15% validation, 10% test, newest 15% kept for streaming |
 | Features | `features/card.py` | 12 features, using only each card's past |
 | Train | `training/train.py` | Logistic regression against LightGBM; registers the winner |
-| Export | `serving/export.py` | Copies the champion model out of MLflow for the worker and the API |
+| Export | `serving/export.py` | Copies a model out of MLflow into one file, with examples to test it |
+| Release | `serving/release.py`, `serving/releases.py` | Decides which versions answer: canary, promote, rollback |
+| Route | `serving/router.py` | Lets both versions score during a trial, and picks whose answer counts |
 | Replay | `replay/transactions.py` | Sends the held-back purchases to Kafka in simulated time, and each label 7 days later |
 | Stream | `serving/worker.py` | Scores every purchase in Kafka and updates the card's history |
 | Store | `serving/card_store.py`, `serving/database.py` | Card history in Redis, predictions and labels in PostgreSQL |
@@ -233,7 +249,8 @@ An earlier run found two real problems, both fixed since:
 One worker scores 7,000 to 11,000 purchases a second, depending on what else the laptop is doing.
 More can share the cards, up to three: `docker compose up -d --scale worker=3`. In a test with three, one was killed and another
 removed for good. The others took over its cards after 12 seconds, and the results were again
-identical, even though Redis and PostgreSQL had been emptied first and were rebuilt from Kafka.
+identical, even though Redis and PostgreSQL had been emptied first and were rebuilt from Kafka. (That
+was before models could be replaced; see the limits under "Release decisions".)
 
 The worker also got 50,000 extreme, repeated and damaged purchases. None stopped it, and every one
 was scored, set aside or ignored as a repeat.
@@ -267,6 +284,46 @@ was scored, set aside or ignored as a repeat.
   (0.7.23) does not run with pandas 3. Compared once with an older pandas, both gave the same
   result for merchant categories. For amounts that had risen by half, ours gave 0.24 and
   Evidently 0.02: it uses bins of equal width, and a few huge amounts stretch them.
+
+## Release decisions
+
+- **A release is one row in PostgreSQL.** The newest row of the table `releases` names the champion,
+  the version on trial (the canary) and its share. Nothing is restarted, so a rollback does not
+  wait for a program to load.
+- **All workers change at the same moment.** A worker reads the release in the same transaction that
+  stores its answers, and holds a shared lock. A release waits for those transactions, and the next
+  ones wait for it. So once a rollback returns, the bad version cannot store another answer. This
+  even holds for a worker that froze in the middle of a batch: PostgreSQL ends it after 10 seconds.
+- **Rollback names the bad version.** `rollback 3` can be run twice, too early, or by two people at
+  once without harm. "One step back" would hit the healthy model if version 3 never arrived.
+- **MLflow proposes, the release log decides.** The alias `candidate` says what to try next. After a
+  release, `champion` follows what really runs. Aliases alone have no history and no share, and a
+  rollback must work even when MLflow does not.
+- **Both versions score every purchase during a trial, but the new one only answers 10%.** Judged on
+  its 10% alone, a new version would see about 8 frauds a week, too few for any verdict. The share
+  limits the harm, not the evidence.
+- **A trial splits by purchase, not by card.** Fraud comes in bursts on one card. Split by card, a
+  blind new version would miss whole bursts.
+- **The first warning needs no labels.** It is the agreement on alerts: of all purchases that either
+  version flags, how many do both flag? Low means different, not worse. The verdict comes a week
+  later, when labels show the PR-AUC of both versions on the same purchases.
+- **A broken new version cannot stop the stream.** If it cannot be opened, raises an error or gives
+  impossible scores, the champion answers, and the failure is counted. It cannot be promoted then.
+- **No canary tools for Kubernetes.** Those split web requests. Kafka hands out whole partitions, so
+  the smallest share would be a third of all cards.
+
+Known limits:
+
+- Both versions run in one process. One that crashes Python itself, or uses up the memory, would stop
+  the worker until someone rolls back. The rollback does not need the worker.
+- The API's answers are not stored. A request that began just before a rollback can still return the
+  old version's answer.
+- If PostgreSQL's data is lost, so is the release log. Purchases read again from Kafka would then be
+  answered by the exported champion.
+
+## Week 5 results
+
+@@WEEK5@@
 
 ## Week 4 results
 
@@ -327,8 +384,9 @@ This is a demo for one laptop, not a production system.
   a file in this repository.
 - **The containers have few rights.** Ours, Prometheus and Grafana run as normal users with a
   read-only file system.
-- **Only load models you trained yourself.** The model file is read with joblib, which can run
-  code hidden inside a file.
+- **Only load models you trained yourself.** Model files are read with joblib, which can run code
+  hidden inside a file. The platform keeps them in PostgreSQL, so whoever can write to the database
+  can run code in the worker and the API.
 - **Card numbers are stored as they are.** That is fine only because they are simulated. Real ones
   would have to be replaced with tokens.
 - **GitHub Actions** are pinned to exact commits and can only read the repository.

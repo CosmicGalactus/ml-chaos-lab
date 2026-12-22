@@ -17,7 +17,7 @@ x-app: &app
     KAFKA_SERVERS: redpanda:9092
     REDIS_URL: redis://redis:6379/0
     DATABASE_URL: postgresql://chaoslab:chaoslab@postgres:5432/chaoslab
-    MODEL_DIR: /model
+    CHAMPION_FILE: /model/champion.zip   # what a fresh platform starts with
     DATA_DIR: /data
     METRICS_HOST: 0.0.0.0   # inside the containers' private network, so not reachable from outside
     REPLAY_SPEED: ${REPLAY_SPEED:-1440}
@@ -88,7 +88,8 @@ services:
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
       redis: {condition: service_healthy}
-    healthcheck:
+      postgres: {condition: service_healthy}
+    healthcheck:   # healthy once the worker has released the first model
       test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health')"]
       interval: 10s
       timeout: 3s
