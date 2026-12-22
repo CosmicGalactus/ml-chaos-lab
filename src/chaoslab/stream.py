@@ -35,8 +35,6 @@ class Topics(NamedTuple):
 
 
 TOPICS = Topics()
-for topic in TOPICS:
-    WRONG_TIME.labels(topic)  # start at zero, so the very first one already shows as a rise
 
 
 class StalePositionError(RuntimeError):

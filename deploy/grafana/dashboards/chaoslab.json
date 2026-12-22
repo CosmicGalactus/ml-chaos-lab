@@ -1209,6 +1209,10 @@
        {
         "id": "unit",
         "value": "percentunit"
+       },
+       {
+        "id": "decimals",
+        "value": 1
        }
       ]
      }

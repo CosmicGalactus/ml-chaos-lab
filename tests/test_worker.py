@@ -113,6 +113,24 @@ def test_a_purchase_from_the_future_does_not_block_its_card(worker, query):
     assert query("SELECT kafka_offset, detail FROM rejected_events") == [(0, "ts: in the future")]
 
 
+@pytest.mark.parametrize("wrong, sent_at", [
+    ("2031-01-01T12:00:00", datetime(2030, 1, 1, 12)),  # from the future
+    ("2030-01-01T10:00:00", None),  # older than the card's last purchase
+])
+@pytest.mark.parametrize("size", [1, 3])
+def test_a_corrected_copy_of_a_refused_purchase_is_scored_however_the_batches_fall(
+    worker, query, wrong, sent_at, size
+):
+    events = [
+        event(0, ts="2030-01-01T11:00:00"),
+        event(1, sent_at=sent_at, txn_id="same", ts=wrong),
+        event(2, txn_id="same", ts="2030-01-01T12:00:00"),
+    ]
+    for start in range(0, 3, size):
+        worker.process(events[start:start + size])
+    assert query("SELECT kafka_offset FROM predictions ORDER BY 1") == [(0,), (2,)]
+
+
 def test_purchases_whose_time_is_not_when_they_were_sent_are_counted(worker):
     """A wrong time zone for example. Late ones are still scored, because late is possible."""
 

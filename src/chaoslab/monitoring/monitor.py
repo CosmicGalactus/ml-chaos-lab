@@ -63,6 +63,7 @@ NEVER_SCORED = "none"  # stands in for the model version
 LABELS = Counter("chaoslab_labels_total", "Labels read from Kafka", ["outcome"])
 for outcome in ("new", "duplicate", "corrected", "invalid"):
     LABELS.labels(outcome)  # start at zero, so the very first one already shows as a rise
+WRONG_TIME.labels(TOPICS.labels)
 
 log = logging.getLogger("monitor")
 

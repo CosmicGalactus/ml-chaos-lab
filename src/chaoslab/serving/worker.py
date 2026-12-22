@@ -38,6 +38,7 @@ EVENTS = prometheus_client.Counter(
 )
 for outcome in ("scored", "invalid", "out_of_order", "duplicate"):
     EVENTS.labels(outcome)  # start at zero, so the very first one already shows as a rise
+WRONG_TIME.labels(TOPICS.transactions)
 DELAY = prometheus_client.Histogram(
     "chaoslab_delay_seconds", "From being sent to being stored",
     buckets=(0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1, 2, 5, 10, 30, 60, 300, 1800),
@@ -81,7 +82,7 @@ class Worker:
             here = (event.partition, event.offset)
             # Seen at this very offset: a repeat after a crash, so do it again.
             # Seen at another offset: the sender sent it twice, so ignore this copy.
-            if first_seen.setdefault(txn["txn_id"], here) != here:
+            if first_seen.get(txn["txn_id"], here) != here:
                 continue
             if event.sent_at:
                 ahead = txn["ts"] - event.sent_at
@@ -98,6 +99,7 @@ class Worker:
                 rejections.append(_reject(event, "out_of_order", str(error)))
                 continue
             history.add(txn)
+            first_seen[txn["txn_id"]] = here  # only now: a refused copy must not hide a good one
             accepted.append((event, txn))
 
         predictions = [

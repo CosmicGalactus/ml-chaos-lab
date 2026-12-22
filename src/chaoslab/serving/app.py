@@ -63,9 +63,11 @@ def create_app(
             features = history.features(txn)
         except OutOfOrderError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
-        except (HistoryNotReadyError, redis.RedisError, psycopg.Error) as error:
+        except (HistoryNotReadyError, redis.RedisError) as error:
             # A score without history would look normal and be wrong, so refuse instead.
             raise HTTPException(status_code=503, detail="Card history is unavailable") from error
+        except psycopg.Error as error:
+            raise HTTPException(status_code=503, detail="Earlier answers are unavailable") from error
         return Prediction(txn_id=txn["txn_id"], **scorer.score([features])[0])
 
     return app

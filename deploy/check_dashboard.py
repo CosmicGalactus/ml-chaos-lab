@@ -38,9 +38,11 @@ def main() -> None:
     panels = json.loads(DASHBOARD.read_text())["panels"]
     queries = {(p["title"], ever(t["expr"])) for p in panels for t in p.get("targets", [])}
     # A service that keeps crashing is up for a moment after every start, so it must have been up
-    # every time Prometheus looked.
+    # every time Prometheus looked. It looks every 5 seconds, but not at all while a container is gone.
     queries |= {
-        (f"Service {name}", f'min_over_time(up{{job="{name}"}}[30s]) == 1') for name in SERVICES
+        (f"Service {name}",
+         f"min_over_time({up}[30s]) == 1 and count_over_time({up}[30s]) >= 5")
+        for name, up in ((name, f'up{{job="{name}"}}') for name in SERVICES)
     }
     for title, query in sorted(queries):
         if any(text in query for text in skip):

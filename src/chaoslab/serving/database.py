@@ -126,8 +126,9 @@ class Database:
         """Store labels and how far they reach, per partition: all of it or nothing.
 
         `after` and `until` are the last offsets before this batch and in it. The last label for a
-        purchase wins, because banks correct their mistakes. Returns how many were new, corrected
-        or duplicates.
+        purchase wins, because banks correct their mistakes. So if the replay restarts and sends an
+        old label again, it undoes a correction made in those last moments, and is counted as one.
+        Returns how many were new, corrected or duplicates.
         """
         after, until, outcomes, changed = after or {}, until or {}, Counter(), {}
         with self._connection.transaction(), self._connection.cursor() as cursor:

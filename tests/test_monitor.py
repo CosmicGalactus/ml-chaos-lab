@@ -501,6 +501,14 @@ def test_the_clock_says_how_long_the_replay_has_been_silent(topics):
     assert clock.look().silent < 10
 
 
+def test_an_empty_or_old_copy_does_not_confuse_the_clock(topics):
+    clock = SimulatedClock(KAFKA, topics)
+    send(topics.labels, b"{}", None, headers=replay_headers(NOW))
+    assert clock.look().now == NOW and clock.look().labels == {0: 1}
+    send(topics.labels, b"{}", headers=replay_headers(NOW - DAY))
+    assert clock.look().now == NOW
+
+
 def test_live_accuracy_of_a_whole_stream_equals_the_offline_one(
     worker, topics, run, stream, bundle, offline
 ):
@@ -590,3 +598,18 @@ for name, label, values in (
         assert REGISTRY.get_sample_value(f"chaoslab_{name}_total", {label: value}) == 0, value
 """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("module, topics", [
+    ("serving.worker", ["transactions"]), ("monitoring.monitor", ["labels"]), ("serving.app", []),
+])
+def test_a_program_only_reports_on_the_topic_it_reads(module, topics):
+    """Otherwise the dashboard would show 0 wrong times while the program that counts them is down."""
+    code = f"""
+import chaoslab.{module}
+from prometheus_client import REGISTRY
+name = "chaoslab_wrong_time_total"
+print(*(s.labels["topic"] for m in REGISTRY.collect() for s in m.samples if s.name == name))
+"""
+    result = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
+    assert result.stdout.split() == topics
