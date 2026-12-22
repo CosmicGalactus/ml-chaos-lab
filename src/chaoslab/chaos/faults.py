@@ -16,7 +16,7 @@ from typing import Literal
 
 import yaml
 from confluent_kafka.admin import AdminClient
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime
 
 # How strong "low", "medium" and "high" are. Measured on two weeks of the real stream (healthy PR-AUC
 # 0.98): each step does visibly more harm than the one before.
@@ -50,8 +50,8 @@ class Active(BaseModel):
 
     id: str
     fault: Fault
-    start: datetime
-    end: datetime
+    start: NaiveDatetime
+    end: NaiveDatetime
     stream: str  # which stream it belongs to, see `stream_id`
 
     def write(self, path: str | Path) -> None:
@@ -64,7 +64,7 @@ class Active(BaseModel):
     def read(cls, path: str | Path) -> "Active | None":
         try:
             return cls.model_validate_json(Path(path).read_text())
-        except (OSError, ValidationError):  # a problem here must never stop the replay
+        except (OSError, ValueError):  # a problem here must never stop the replay
             return None
 
     def change(self, purchase: dict, made_at: datetime) -> dict:

@@ -1,5 +1,6 @@
 # Prometheus has to be inside the cluster to reach every copy of the worker by itself. From outside, one
-# port would lead to a random copy each time. Grafana stays in Compose and reads from port 30900.
+# port would lead to a random copy each time. Grafana stays in Compose and reads from port 30900,
+# which only Docker's own network can reach.
 apiVersion: v1
 kind: Service
 metadata: {name: prometheus}
@@ -22,7 +23,7 @@ spec:
         - name: prometheus
           image: prom/prometheus:v3.17.0
           imagePullPolicy: Never
-          args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus]
+          args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --web.cors.origin=none]
           readinessProbe: {httpGet: {path: /-/ready, port: 9090}, periodSeconds: 5}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

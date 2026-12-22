@@ -7,7 +7,6 @@ network: ml-chaos-lab_default   # the network of compose.yaml, where the databas
 kubeAPI: {hostIP: 127.0.0.1, hostPort: "6550"}   # by default, k3d opens this to the whole network
 ports:
   - {port: "127.0.0.1:8000:30800", nodeFilters: ["server:0:direct"]}
-  - {port: "127.0.0.1:9090:30900", nodeFilters: ["server:0:direct"]}
 volumes:
   - {volume: "${PROJECT}/models/serving:/model:ro", nodeFilters: ["server:0"]}
   - {volume: "${PROJECT}/data/processed/${DATASET}:/data:ro", nodeFilters: ["server:0"]}

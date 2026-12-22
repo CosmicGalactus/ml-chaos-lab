@@ -60,7 +60,7 @@ class Releases:
     """Every method opens its own connection, so a restart of PostgreSQL does no harm."""
 
     def __init__(self, url: str) -> None:
-        self._url = url
+        self.url = url
 
     def newest(self) -> Release | None:
         with self._connect() as connection:
@@ -74,10 +74,24 @@ class Releases:
         with self._connect() as connection:
             return load_model(connection, version)
 
+    def info(self, version: str) -> dict:
+        """The facts of a version, without the model itself."""
+        with self._connect() as connection:
+            query = "SELECT info FROM models WHERE version = %s"
+            return connection.execute(query, [version]).fetchone()[0]
+
     def withdrawn(self) -> set[str]:
         """Versions that were rolled back and not released again since."""
         with self._connect() as connection:
-            return _withdrawn(connection)
+            return _withdrawn(history(connection))
+
+    def scored_by(self, version: str) -> int:
+        """How many purchases a version scored in its newest trial."""
+        with self._connect() as connection:
+            log = history(connection)
+            while log and log[-1].canary != version:
+                log.pop()  # what happened after its trial
+            return count_canary(connection, last_trial(log))[0] if log else 0
 
     def start(self, bundle: Bundle) -> Release:
         """The very first release. If there is one already, that one stays."""
@@ -103,7 +117,7 @@ class Releases:
                 raise RefusedError(f"Version {version} is already the champion")
             if now.canary not in (None, version):
                 raise RefusedError(f"Version {now.canary} is on trial. Promote it or roll it back first")
-            if version in _withdrawn(log.connection) and not by_name:
+            if version in _withdrawn(history(log.connection)) and not by_name:
                 raise RefusedError(f"Version {version} was rolled back. To try it again, name it")
             champion = load_model(log.connection, now.champion)
             if champion.info["model"] != bundle.info["model"]:
@@ -140,13 +154,13 @@ class Releases:
             if version == now.champion:
                 replacement = _replacement(history(log.connection), version, to)
                 return log.add("rollback", version, replacement, reason=reason)
-            if version in _withdrawn(log.connection):
+            if version in _withdrawn(history(log.connection)):
                 return now
             # It may just be on its way. Writing it down refuses it when it arrives.
             return log.add("rollback", version, now.champion, now.canary, now.share, reason)
 
     def _connect(self, limit: str = RELEASE_LIMIT) -> psycopg.Connection:
-        return connect(self._url, limit)
+        return connect(self.url, limit)
 
     @contextmanager
     def _change(self) -> Iterator["_Change"]:
@@ -225,12 +239,14 @@ def describe(release: Release) -> str:
     return f"Release {release.id}: champion is version {release.champion}{trial}"
 
 
-def _withdrawn(connection: psycopg.Connection) -> set[str]:
-    rows = connection.execute(
-        "SELECT version FROM (SELECT DISTINCT ON (version) version, action FROM releases"
-        " ORDER BY version, id DESC) AS latest WHERE action = 'rollback'"
-    )
-    return {version for [version] in rows}
+def _withdrawn(history: list[Release], trials_count: bool = True) -> set[str]:
+    """Versions that were rolled back and have not run again since."""
+    gone = set()
+    for release in history:
+        gone -= {release.champion, release.canary} if trials_count else {release.champion}
+        if release.action == "rollback":
+            gone.add(release.version)
+    return gone
 
 
 def _replacement(history: list[Release], bad: str, wanted: str | None) -> str:
@@ -240,10 +256,10 @@ def _replacement(history: list[Release], bad: str, wanted: str | None) -> str:
         if wanted not in earlier:
             raise RefusedError(f"Version {wanted} has not been champion, so it cannot take over")
         return wanted
-    # What became of each version last. Being tried again does not make up for a rollback.
-    fate = {r.version: r.action for r in history if r.action != "canary"}
+    # Being tried again does not make up for a rollback, but being put back as the champion does.
+    gone = _withdrawn(history, trials_count=False)
     for version in earlier:
-        if fate[version] != "rollback":
+        if version not in gone:
             return version
     hint = f" To use one that was rolled back, add: --to {earlier[0]}" if earlier else ""
     raise RefusedError(f"There is no earlier champion to replace version {bad}.{hint}")

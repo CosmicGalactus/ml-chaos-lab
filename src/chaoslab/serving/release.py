@@ -13,11 +13,14 @@ the platform runs either the old or the new release, and running it again puts M
 import argparse
 import sys
 import time
+import zipfile
+from pathlib import Path
 
 import psycopg
 
 from chaoslab import settings
 from chaoslab.config import load_config
+from chaoslab.serving.bundle import Bundle, data_id
 from chaoslab.serving.releases import (
     RefusedError,
     Release,
@@ -57,17 +60,20 @@ def canary(releases: Releases, config: dict, share: float, version: str | None =
 
 def update_registry(releases: Releases, config: dict, champion_file: str) -> None:
     """Make MLflow and the exported champion say what the platform runs."""
-    client, name = _registry(config)
+    client, _ = _registry(config)
     done = None
     while done != releases.newest():  # someone else may release at the same time
         done = releases.newest()
-        _follow(releases, done, client, name, champion_file)
+        _follow(releases, done, config, client, champion_file)
 
 
-def _follow(releases: Releases, release: Release, client, name: str, champion_file: str) -> None:
+def _follow(releases: Releases, release: Release, config: dict, client, champion_file: str) -> None:
+    name = f"fraud-{config['name']}"
     withdrawn, history, champion = releases.withdrawn(), releases.history(), releases.model(release.champion)
     if champion.info["model"] != name:
         raise RefusedError(f"The platform runs {champion.info['model']}, but the config is for {name}")
+    if client.get_model_version(name, release.champion).run_id != champion.info["run_id"]:
+        raise RefusedError(f"MLflow knows another version {release.champion} than the one that runs here")
     if _alias(client, name, "champion") != release.champion:
         client.set_registered_model_alias(name, "champion", release.champion)
     if _alias(client, name, "candidate") in {release.champion, *withdrawn}:
@@ -79,7 +85,21 @@ def _follow(releases: Releases, release: Release, client, name: str, champion_fi
             client.set_model_version_tag(name, version, "rolled_back", last.reason or "yes")
         if version not in withdrawn and "rolled_back" in tags and version in (release.champion, release.canary):
             client.delete_model_version_tag(name, version, "rolled_back")
-    champion.write(champion_file)
+    # From MLflow, never from the platform. Opening a model can run code, and every fresh platform
+    # starts with this file. So a model that someone planted in the database must not end up in it.
+    wanted = {key: champion.info[key] for key in ("model", "version", "run_id")}
+    if not _holds(champion_file, {**wanted, "data": data_id(f"{config['processed_dir']}/cards.json")}):
+        from chaoslab.serving.export import build
+
+        build(config, release.champion).write(champion_file)
+
+
+def _holds(path: str | Path, wanted: dict) -> bool:
+    try:
+        exported = Bundle.read(path).info
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return False
+    return all(exported.get(key) == value for key, value in wanted.items())
 
 
 class NotWorkingError(RuntimeError):
@@ -156,7 +176,9 @@ def main() -> None:
         else:
             release = releases.rollback(args.version, args.reason, args.to)
             if args.version not in {r.version for r in releases.history() if r.action != "rollback"}:
-                print(f"Version {args.version} never ran here. If it arrives, it will be refused.")
+                trial = f" Version {release.canary} is still on trial." if release.canary else ""
+                print(f"Nothing was stopped: version {args.version} never ran here. If it arrives, it"
+                      f" will be refused.{trial}")
         print(describe(release), flush=True)
     except RefusedError as error:
         sys.exit(f"Refused, nothing has changed: {error}")

@@ -1096,7 +1096,7 @@
    "id": 16,
    "type": "timeseries",
    "title": "PR-AUC on the same purchases",
-   "description": "The verdict, but a week late, because that is when labels arrive. It goes on after a trial is over, to show whether the decision was right. It needs 20 labelled frauds.",
+   "description": "The verdict, but a week late, because that is when labels arrive. It goes on after a trial is over, until the next one starts, to show whether the decision was right. It needs 20 labelled frauds.",
    "gridPos": {
     "x": 18,
     "y": 14,
@@ -1720,7 +1720,7 @@
    "id": 23,
    "type": "stat",
    "title": "Services",
-   "description": "Whether Prometheus can reach each service, and whether the replay has sent something in the last minute. It also stops when all 90 days are through.",
+   "description": "Whether Prometheus can reach each service, and whether the replay has sent something in the last minute. With several workers, one that hangs counts as down. The replay ends when all 90 days are through. After a restart of Docker, let it go on with: docker compose start replay",
    "gridPos": {
     "x": 0,
     "y": 32,
@@ -1738,7 +1738,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max(up{job=\"worker\"}) or vector(0)",
+     "expr": "min(up{job=\"worker\"}) or vector(0)",
      "legendFormat": "Worker",
      "instant": true,
      "range": false
@@ -1749,7 +1749,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max(up{job=\"monitor\"}) or vector(0)",
+     "expr": "min(up{job=\"monitor\"}) or vector(0)",
      "legendFormat": "Monitor",
      "instant": true,
      "range": false
@@ -1760,7 +1760,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max(up{job=\"api\"}) or vector(0)",
+     "expr": "min(up{job=\"api\"}) or vector(0)",
      "legendFormat": "API",
      "instant": true,
      "range": false
@@ -1771,7 +1771,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max(up{job=\"redpanda\"}) or vector(0)",
+     "expr": "min(up{job=\"redpanda\"}) or vector(0)",
      "legendFormat": "Kafka",
      "instant": true,
      "range": false

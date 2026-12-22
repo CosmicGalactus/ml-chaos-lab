@@ -11,6 +11,7 @@ from conftest import as_version
 from chaoslab.serving import release as command
 from chaoslab.serving.bundle import Bundle
 from chaoslab.serving.releases import RefusedError
+from chaoslab.serving.scorer import Scorer
 
 
 @pytest.fixture
@@ -65,6 +66,40 @@ def test_a_promotion_moves_the_alias_and_the_file_for_a_fresh_start(
     command.update_registry(releases, lab, champion_file)
     assert aliases(registry)["champion"] == "1"
     assert Bundle.read(champion_file).version == "1"
+
+
+def test_this_computer_never_takes_a_model_from_the_platform(
+    worker, database, releases, lab, champion_file
+):
+    """Opening a model can run code. So whoever changes one in the database must not get it into the
+    file with which every fresh platform starts."""
+    database._connection.execute("UPDATE models SET model = 'planted'")
+    command.update_registry(releases, lab, champion_file)
+    assert Scorer.open(Bundle.read(champion_file)).info["version"] == "1"
+
+
+def test_the_registry_must_know_the_same_model_under_this_number(releases, bundle, lab, registry, champion_file):
+    """Whoever erases MLflow and trains again gets another version 1. The file for fresh platforms must
+    not quietly hold a model that never ran here."""
+    releases.start(as_version(bundle, "1", run_id="from before"))
+    before = aliases(registry)
+    with pytest.raises(RefusedError, match="another version 1"):
+        command.update_registry(releases, lab, champion_file)
+    assert not champion_file.exists() and aliases(registry) == before
+
+
+def test_the_exported_champion_is_made_again_if_it_belongs_to_other_data(worker, releases, lab, champion_file, bundle):
+    """Otherwise the next fresh platform would refuse it, or worse, accept it."""
+    bundle._replace(info={**bundle.info, "data": "other"}).write(champion_file)
+    command.update_registry(releases, lab, champion_file)
+    assert Bundle.read(champion_file).info["data"] == bundle.info["data"] != "other"
+
+
+def test_a_rollback_does_not_wait_for_slow_imports():
+    """Loading these takes from half a second to several, while the bad model goes on answering."""
+    look = "import sys, chaoslab.serving.release; print({'pandas', 'mlflow', 'sklearn', 'redis'} & set(sys.modules))"
+    says = subprocess.run([sys.executable, "-c", look], capture_output=True, text=True, check=True)
+    assert says.stdout.strip() == "set()"
 
 
 def test_a_command_that_was_stopped_halfway_is_finished_by_running_it_again(

@@ -1,0 +1,5 @@
+type: broken_schema
+severity: medium
+start_day: 11.5852    # 2020-10-14, 15:02 simulated time
+duration_days: 2
+seed: 1

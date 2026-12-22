@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 import redis
 from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
+from confluent_kafka.admin import AdminClient, ConfigResource
 from prometheus_client import REGISTRY
 
 from chaoslab.features.card import FEATURES
@@ -137,6 +138,9 @@ DAMAGED = {
     "an unreadable time": (b"{}", [("sender", b"replay"), ("simulated_time", b"soon")]),
     "a time with a zone": (b"{}", [("sender", b"replay"), ("simulated_time", b"2020-10-09T00:00:00+05:30")]),
     "no time": (b"{}", [("sender", b"replay")]),
+    "endless brackets": (b"[" * 50_000, replay_headers(datetime(2020, 10, 9))),
+    "a time far in the future": (b"{}", replay_headers(datetime(9999, 1, 1))),
+    "a time long ago": (b"{}", replay_headers(datetime(1, 1, 1))),
 }
 
 
@@ -153,6 +157,31 @@ def test_a_damaged_message_does_not_keep_the_replay_from_continuing(
     other.flush(10)
     everything = len(pd.read_parquet(stream))
     assert everything - 300 <= send(stream, topics) < everything
+
+
+def enormous(topic, codec, megabytes):
+    """A few kilobytes that unpack to this. Returns Kafka's error, if it refuses them."""
+    result = []
+    sender = Producer({"bootstrap.servers": SERVERS, "compression.type": codec, "message.max.bytes": 200_000_000})
+    sender.produce(topic, b" " * (megabytes * 2**20), partition=0, on_delivery=lambda error, _: result.append(error))
+    sender.flush(30)
+    return result[0] and result[0].name()
+
+
+def test_enormous_messages_are_refused_or_stepped_over(worker, topics, stream, offline, query, tmp_path):
+    """Such a message is small until someone unpacks it. It must neither eat up the memory of a reader
+    nor stop it for good."""
+    assert enormous(topics.transactions, "gzip", 120) == "MSG_SIZE_TOO_LARGE"
+    pd.read_parquet(stream).head(300).to_parquet(tmp_path / "part.parquet")
+    send(tmp_path / "part.parquet", topics)
+    for _ in range(2):
+        assert enormous(topics.transactions, "zstd", 101) is None
+
+    sent = send(stream, topics)  # a restarted replay looks past them
+    assert len(offline) - 300 <= sent < len(offline)
+    work(worker, topics, 300 + 2 + sent)
+    assert query("SELECT count(*) FROM predictions") == [(len(offline),)]
+    assert query("SELECT detail, payload FROM rejected_events") == [("event: cannot be unpacked", b"")] * 2
 
 
 def test_a_replay_buried_under_foreign_messages_still_knows_the_time(topics, stream, tmp_path):
@@ -176,6 +205,13 @@ def test_the_replay_knows_the_time_even_if_one_partition_has_nothing_from_it(top
                         lambda messages, speed, start: starts.append(start) or iter(()))
     replay(stream, SERVERS, topics, FAST)
     assert starts == [datetime(2020, 10, 5)]
+
+
+def test_kafka_writes_to_disk_before_it_confirms(topics):
+    """The image for developers does not, and would lose confirmed purchases in a crash."""
+    admin = AdminClient({"bootstrap.servers": SERVERS})
+    topic = ConfigResource(ConfigResource.Type.TOPIC, topics.transactions)
+    assert admin.describe_configs([topic])[topic].result(10)["write.caching"].value == "false"
 
 
 def test_kafka_refuses_transactions(topics):

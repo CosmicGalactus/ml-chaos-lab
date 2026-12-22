@@ -3,6 +3,7 @@
 import json
 import time
 from datetime import datetime
+from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
@@ -11,7 +12,16 @@ from conftest import as_version
 from prometheus_client import REGISTRY, CollectorRegistry, generate_latest
 
 from chaoslab.features.card import FEATURES
-from chaoslab.serving.worker import Event, Heartbeat, Worker
+from chaoslab.serving.card_store import DifferentDataError
+from chaoslab.serving.releases import Releases
+from chaoslab.serving.worker import (
+    Event,
+    Heartbeat,
+    LostDatabaseError,
+    Worker,
+    install_first_release,
+    main,
+)
 from chaoslab.stream import StalePositionError
 
 
@@ -51,6 +61,45 @@ def test_streamed_features_and_scores_equal_the_offline_ones(worker, scorer, run
     np.testing.assert_allclose(
         [r[2] for r in stored], scorer.model.predict_proba(expected)[:, 1], rtol=1e-9
     )
+
+
+# ---- the first start ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def champion_file(bundle, tmp_path):
+    bundle.write(tmp_path / "champion.zip")
+    return tmp_path / "champion.zip"
+
+
+def test_a_fresh_platform_starts_with_the_exported_champion(releases, cards, champion_file):
+    release = install_first_release(releases, champion_file, cards)
+    assert (release.action, release.champion) == ("start", "1")
+    champion_file.unlink()  # after that, the release log decides
+    assert install_first_release(releases, champion_file, cards) == release
+
+
+def test_a_model_for_other_data_never_starts(releases, bundle, cards, champion_file):
+    """After trying the sample data, the file holds the model of the sample. On the real purchases it
+    would give scores that look normal and mean nothing."""
+    bundle._replace(info={**bundle.info, "model": "fraud-sample", "data": "other"}).write(champion_file)
+    with pytest.raises(DifferentDataError, match="fraud-sample"):
+        install_first_release(releases, champion_file, cards)
+    assert releases.newest() is None
+
+
+def test_if_postgresql_is_lost_the_worker_does_not_go_on_as_if_nothing_had_happened(
+    worker, champion_file, database_url
+):
+    """Its position is in Redis. Going on there would leave out all purchases scored before, and
+    nobody would notice."""
+    worker.process([event(0)])
+    for table in ("predictions", "releases", "models"):
+        worker.database._connection.execute(f"TRUNCATE {table} CASCADE")
+    releases = Releases(database_url)
+    with pytest.raises(LostDatabaseError, match="flushall"):
+        install_first_release(releases, champion_file, worker.cards)
+    assert releases.newest() is None
 
 
 def test_first_purchase_on_a_card_is_stored_with_empty_history(worker, query):
@@ -141,6 +190,22 @@ def test_a_worker_that_hangs_stops_reporting(monkeypatch):
     generate_latest(registry)
 
 
+def test_the_running_worker_reports_if_it_hangs(monkeypatch):
+    """The check is worth nothing if the program does not switch it on."""
+    registry = CollectorRegistry()
+    monkeypatch.setattr("prometheus_client.REGISTRY", registry)
+    for name in ("CardStore", "Database", "Releases", "create_topic", "open_consumer", "install_first_release", "describe"):
+        monkeypatch.setattr(f"chaoslab.serving.worker.{name}", MagicMock())
+    monkeypatch.setattr("prometheus_client.start_http_server", MagicMock())
+    monkeypatch.setattr("chaoslab.serving.worker.step", MagicMock(side_effect=[{}, KeyboardInterrupt]))
+    with pytest.raises(KeyboardInterrupt):
+        main()
+    now = time.monotonic()
+    monkeypatch.setattr("chaoslab.serving.worker.time.monotonic", lambda: now + 61)
+    with pytest.raises(RuntimeError, match="stands still"):
+        generate_latest(registry)
+
+
 def test_purchase_sent_twice_is_counted_once(worker, query):
     worker.process([event(0), event(1, txn_id="n0")])  # both copies in one batch
     counts = worker.process([event(2, txn_id="n0"), event(3, ts="2030-01-01T12:10:00")])
@@ -205,6 +270,21 @@ def test_position_moves_past_every_event_even_when_all_are_bad(worker):
     assert [worker.cards.position(p) for p in (0, 1, 2)] == [0, None, 1]
 
 
+@pytest.mark.parametrize("field, value", [
+    ("amount", True), ("amount", "25.0"), ("merch_lat", True), ("dob", 0), ("dob", "0"), ("dob", "2030-01-02"),
+])
+def test_values_that_only_look_right_are_set_aside(worker, query, field, value):
+    """true would count as an amount of 1.00, and nobody is born after their purchase. Accepted, they
+    would quietly spoil the card's history, or make a model fail."""
+    assert worker.process([event(0, **{field: value})]) == {"invalid": 1}
+    [(detail,)] = query("SELECT detail FROM rejected_events")
+    assert field in detail
+
+
+def test_whole_numbers_are_fine(worker):
+    assert worker.process([event(0, amount=25, home_lat=28, dob="2030-01-01")]) == {"scored": 1}
+
+
 @pytest.mark.parametrize("amount", [1e308, 5e-324])
 def test_absurd_amounts_are_set_aside_instead_of_stopping_the_worker(worker, amount):
     """Adding up huge amounts, or dividing by a tiny one, gives infinity. That cannot be stored,
@@ -219,6 +299,44 @@ def test_a_batch_that_does_not_follow_the_saved_history_is_refused(worker, query
     with pytest.raises(StalePositionError):
         worker.process([event(2, ts="2030-01-01T12:20:00")])
     assert counts_last_hour(query) == {"n0": 0}
+
+
+def test_a_gap_inside_a_batch_is_noticed_as_well(worker, query):
+    """Every message has a number. If one is missing, purchases may be lost."""
+    with pytest.raises(StalePositionError, match="2 is missing"):
+        worker.process([event(0), event(0, partition=1), event(1, ts="2030-01-01T12:10:00"),
+                        event(3, ts="2030-01-01T12:20:00")])
+    assert query("SELECT count(*) FROM predictions") == [(0,)] and worker.cards.position(0) is None
+
+
+def test_a_flood_of_purchases_on_one_card_cannot_stop_the_worker(worker, query):
+    """Every purchase looks at the card's whole last day. With hundreds of thousands, a batch would
+    take longer than PostgreSQL allows, again after every restart. The busiest real card has 36."""
+    history = worker.cards.load(["new-card"])
+    for second in range(9_999):
+        history.add({"card": "new-card", "ts": pd.Timestamp("2030-01-01") + pd.Timedelta(seconds=second), "amount": 1.0})
+    worker.cards.save(history, {})
+    counts = worker.process([event(i, ts=f"2030-01-01T12:0{i}:00") for i in range(4)])
+    assert counts == {"scored": 1, "invalid": 3}
+    assert set(query("SELECT detail FROM rejected_events")) == {("card: too many purchases in a day",)}
+    assert worker.process([event(4, ts="2030-01-02T12:30:00")]) == {"scored": 1}  # the next day is fine
+
+
+def test_two_workers_cannot_overwrite_each_others_purchases_on_a_card(worker, query, monkeypatch):
+    """A sender without a key puts a card's purchase into a partition of another worker."""
+    other, save = Worker(worker.cards, worker.database), worker.database.save
+
+    def slowly(*args):  # the other worker is faster
+        monkeypatch.setattr(worker.database, "save", save)
+        save(*args)
+        other.process([event(0, partition=1), event(1, partition=1, ts="2030-01-01T12:10:00")])
+
+    monkeypatch.setattr(worker.database, "save", slowly)
+    wrong_partition = [event(0, partition=0, txn_id="x", ts="2030-01-01T12:20:00")]
+    with pytest.raises(StalePositionError):
+        worker.process(wrong_partition)
+    worker.process(wrong_partition)  # after the restart
+    assert worker.cards.load(["new-card"]).to_dict()["new-card"]["count"] == 3
 
 
 def test_a_paused_worker_cannot_overwrite_what_its_replacement_did(worker, query, monkeypatch):

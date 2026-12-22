@@ -1,11 +1,13 @@
 import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
-from chaoslab.replay.transactions import paced, timeline
+from chaoslab import settings
+from chaoslab.replay.transactions import main, paced, timeline
 from chaoslab.serving.schema import Label, Transaction
 from chaoslab.stream import TOPICS, is_from_replay, replay_time
 
@@ -60,14 +62,14 @@ def test_overdue_messages_are_sent_at_once_after_a_restart():
 
 
 def test_purchases_are_valid_and_never_carry_their_label(messages, truth):
-    purchases = [json.loads(m.value) for m in messages if m.topic == "transactions"]
+    purchases = [m.event for m in messages if m.topic == "transactions"]
     assert [p["txn_id"] for p in purchases] == list(truth.index)
     assert all(set(p) == set(Transaction.model_fields) for p in purchases)
     assert Transaction(**purchases[0]).to_txn()["ts"] == truth["ts"].iloc[0]
 
 
 def test_every_label_becomes_known_seven_days_after_its_purchase(messages, truth):
-    labels = {m.txn_id: (m, Label.model_validate_json(m.value)) for m in messages if m.topic == "labels"}
+    labels = {m.txn_id: (m, Label.model_validate_json(json.dumps(m.event))) for m in messages if m.topic == "labels"}
     assert labels.keys() == set(truth.index)
     for txn_id, (message, label) in labels.items():
         assert message.due == label.ts == truth["ts"][txn_id] + timedelta(days=7)
@@ -88,6 +90,24 @@ def test_a_restart_continues_each_topic_from_its_own_position(run, messages):
     rest = list(timeline(path, TOPICS, after))
     assert [m for m in rest if m.topic == "transactions"] == [m for m in messages if m.topic == "transactions"][501:]
     assert [m for m in rest if m.topic == "labels"] == [m for m in messages if m.topic == "labels"][21:]
+
+
+def test_the_replay_program_looks_for_faults(monkeypatch):
+    """Without this, injecting a fault would do nothing, and only the count at the end would show it."""
+    started = MagicMock(return_value={})
+    monkeypatch.setattr("chaoslab.replay.transactions.replay", started)
+    monkeypatch.setattr(settings, "FAULT_FILE", "/faults/fault.json")
+    main()
+    assert started.call_args.kwargs["fault_file"] == "/faults/fault.json"
+
+
+@pytest.mark.parametrize("text", [
+    None, b"", b"soon", b"\xff", b"2020-10-09T00:00:00+05:30", b"9999-01-01T00:00:00", b"0001-01-01T00:00:00",
+])
+def test_what_is_no_simulated_time_counts_as_none(text):
+    """Near the ends of the calendar, adding or subtracting a week would raise an error."""
+    message = SimpleNamespace(headers=lambda: [("sender", b"replay"), ("simulated_time", text)])
+    assert replay_time(message) is None
 
 
 def test_a_message_with_unreadable_headers_is_not_ours():

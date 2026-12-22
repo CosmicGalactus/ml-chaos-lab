@@ -6,7 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
 
 WORKDIR /app
 COPY requirements-serving.txt .
-RUN pip install --no-cache-dir -r requirements-serving.txt
+# Nothing but what the file lists, so a new build cannot quietly bring in other versions.
+RUN pip install --no-cache-dir --no-deps -r requirements-serving.txt && pip check
 
 COPY pyproject.toml .
 COPY src src

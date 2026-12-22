@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-GRAFANA = "http://127.0.0.1:3000/api/datasources/proxy/uid/prometheus/api/v1/query?"
+GRAFANA = "http://localhost:3000/api/datasources/proxy/uid/prometheus/api/v1/query?"
 DASHBOARD = Path(__file__).parent / "grafana/dashboards/chaoslab.json"
 SERVICES = ("worker", "monitor", "api", "redpanda")
 

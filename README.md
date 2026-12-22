@@ -14,14 +14,15 @@ The data is **simulated**: the Sparkov credit card dataset, not real bank transa
 
 ## Run it
 
-You need Python 3.12 or newer. On a Mac, LightGBM also needs `brew install libomp`.
+You need Python 3.12 or newer and Docker 28 or newer. On a Mac, LightGBM also needs
+`brew install libomp`.
 
 1. Install and test:
 
    ```bash
    python3.13 -m venv .venv
    source .venv/bin/activate
-   pip install -e ".[dev]"
+   pip install -c requirements-serving.txt -e ".[dev]"
    docker compose up -d --wait redis postgres redpanda
    pytest
    ```
@@ -48,7 +49,8 @@ You need Python 3.12 or newer. On a Mac, LightGBM also needs `brew install libom
    python -m chaoslab.training.train --config configs/real.yaml
    ```
 
-5. Compare runs in a browser: `mlflow ui --backend-store-uri sqlite:///mlflow.db`
+5. Compare runs in a browser:
+   `MLFLOW_DISABLE_TELEMETRY=true mlflow ui --backend-store-uri sqlite:///mlflow.db`
 
 6. Start the whole platform (give Docker about 3 GB of memory and 10 GB of disk space):
 
@@ -56,6 +58,9 @@ You need Python 3.12 or newer. On a Mac, LightGBM also needs `brew install libom
    python -m chaoslab.serving.export --config configs/real.yaml
    docker compose up --build -d --wait
    ```
+
+   The first command copies the champion out of MLflow. Repeat it whenever you change to other data: the
+   platform refuses to start with a model that was exported for another dataset.
 
    The newest 15% of the data now arrives as if it were happening live, one simulated day per
    minute. All 90 days, and the last labels a week later, take about 97 minutes. For a day every
@@ -75,30 +80,37 @@ You need Python 3.12 or newer. On a Mac, LightGBM also needs `brew install libom
 
    Or ask for a single score at <http://localhost:8000/docs>.
 
-8. Try a new model on the running platform. The last command is the one that matters: it stops a bad
-   version, and the one before it answers again.
+8. Try a new model on the running platform:
 
    ```bash
    python -m chaoslab.training.train --config configs/real.yaml --shuffle-labels
    python -m chaoslab.serving.release canary
-   python -m chaoslab.serving.release rollback 3
+   ```
+
+   The second command prints the number of the new version. Put it in place of `N` here. This stops the
+   new version, and the one before it answers alone again:
+
+   ```bash
+   python -m chaoslab.serving.release rollback N
    ```
 
    `--shuffle-labels` makes a useless model on purpose. Without it, you get a normal one, and
-   `release promote 3` makes it the champion. Use the version number that the canary command prints.
-   `release status` shows what runs and what ran before.
+   `release promote N` makes it the champion. `release status` shows what runs and what ran before.
 
-9. Stop it with `docker compose down`. The next start continues where it stopped. To erase the
-   stream and all predictions and begin again, use `docker compose down -v`. You need this after
-   changing the data, and the worker refuses to start until you do.
+9. Stop it with `docker compose down`. The next start continues where it stopped. After a restart of the
+   computer, everything comes back by itself except the replay. `docker compose start replay` lets it go on.
 
-   If you ran an older version of this project, do it once as well. The network and the tables of the
-   database have changed, and Redpanda reads its settings only when it starts on an empty volume.
+   To erase the stream and all predictions and begin again, use `docker compose down -v`. You need this
+   after changing the data, and the worker refuses to start until you do.
+
+   If you ran an older version of this project, do it once as well. The network, the tables of the
+   database and the limits in Kafka have changed, and none of them changes in a platform that exists. Then
+   repeat step 6, because the exported model has changed as well.
 
 ### On Kubernetes
 
 The same platform can run on a small cluster on your computer. You need `k3d` and `kubectl` (on a Mac:
-`brew install k3d kubectl`) and Docker 28 or newer. Do steps 1 to 5 and the export of step 6, then:
+`brew install k3d kubectl`). Do steps 1 to 5 and the export of step 6, then:
 
 ```bash
 deploy/k3d.sh
@@ -123,7 +135,8 @@ k3d cluster delete chaoslab
 
 ### Break it on purpose
 
-While the platform runs, one command injects a fault:
+While the platform runs, one command injects a fault. Type it in the folder from which you started the
+platform:
 
 ```bash
 python -m chaoslab.chaos.inject experiments/faults/data_drift.yaml --now
@@ -136,15 +149,16 @@ python -m chaoslab.chaos.inject experiments/faults/data_drift.yaml --now
 | `data_drift.yaml` | Amounts rise, and one kind of shop becomes popular | Train again |
 
 Each file sets the strength (`low`, `medium` or `high`), the start, the duration and a random seed. The
-command stays until the fault is over. If you close it, `--continue` goes on and `--stop` ends the
+command stays until the fault is over, and then counts how many of the planned purchases really arrived
+changed, or how many the bad model scored. If you close it, `--continue` goes on and `--stop` ends the
 fault.
 
 For an experiment that can be repeated exactly, erase the old data (`docker compose down -v`), start the
 platform and leave out `--now`. The fault then begins on the day in the file, whenever you typed the
 command.
 
-It writes what it did to `experiments/log.jsonl`. That log holds the answers, and so does MLflow, so
-nobody who looks for the cause may read them.
+It writes what it did to `experiments/log.jsonl`. That log holds the answers, and so do MLflow and
+`experiments/active/fault.json`. So nobody who looks for the cause may read them.
 
 ## How it works
 
@@ -152,7 +166,8 @@ nobody who looks for the cause may read them.
 replay -- purchases -------------> Kafka -> worker -> PostgreSQL -> monitor -> Prometheus -> Grafana
        -- labels, 7 days later --> Kafka ------------------------------^
 
-                                            worker <-> Redis (card history) -> API (only reads)
+release command -> PostgreSQL (release log and models) -> worker and API
+worker <-> Redis (card history) -> API (only reads)
 ```
 
 Kafka here means Redpanda, a lighter server that speaks the same protocol.
@@ -173,8 +188,8 @@ Kafka here means Redpanda, a lighter server that speaks the same protocol.
 | Serve | `serving/app.py` | Scores one purchase on request, or returns the answer it already got in the stream |
 | Score | `training/metrics.py` | PR-AUC, and recall within a daily alert budget |
 | Monitor | `monitoring/monitor.py`, `monitoring/drift.py` | Measures live accuracy and drift for Prometheus |
-| Break | `chaos/faults.py`, `chaos/inject.py` | Injects faults from config files |
-| Show | `deploy/` | Prometheus settings and the Grafana dashboard |
+| Break | `chaos/faults.py`, `chaos/inject.py`, `chaos/verify.py` | Injects faults from config files, and checks that they arrived |
+| Run and show | `deploy/` | Kubernetes files and their start script, a drill, Prometheus settings, the Grafana dashboard |
 
 ## Design decisions
 
@@ -246,7 +261,8 @@ Test data was opened a second time to report this score, but the setting was cho
   transaction cannot cover both PostgreSQL and Redis. So the worker saves predictions first, then
   the card histories *and* its position in Kafka in a single atomic Redis write. After a crash it
   continues from that position. If it repeats a batch, the histories are still unchanged, so it
-  computes the same answer and the rows already stored stay as they are.
+  computes the same features. Purchases that already have an answer keep it, even if another model
+  runs by now.
 - **Only the worker changes card history.** All purchases on one card go to one Kafka partition,
   and one worker reads it, so they are handled in order without locks. Every save also checks
   that nobody else has moved the position, so a worker that was paused and replaced cannot
@@ -255,8 +271,12 @@ Test data was opened a second time to report this score, but the setting was cho
   with the reason and the original bytes. So do purchases from the future, because every later one
   on that card would look out of order. This check needs the time that the replay writes on its
   messages, so a purchase from another sender passes it. A broken label is only logged, and stays in Kafka.
-- **Kafka refuses transactions.** Nothing here uses them, and their end markers leave gaps in the
-  numbering of the messages. To the worker, a gap looks like lost purchases.
+- **Nor does a single oversized one.** A message of 33 KB can unpack to a gigabyte. Kafka here takes at most
+  100 KB at once, and a message that is still too large to unpack is left out. One card can have at most
+  10,000 purchases a day, because each new one looks at all of them. The busiest real card has 36.
+- **A gap does stop the worker.** Every message has a number. If one is missing, purchases may be lost, and
+  nobody should find that out weeks later. Kafka can also send several messages as one unit, and that leaves
+  such gaps too. Nothing here uses it, so it is switched off.
 - **Any other failure stops the worker on purpose.** Docker restarts it, and it recovers the same
   way every time. There is no separate, rarely tested code path for errors.
 - **Kafka writes to disk before it confirms.** The Redpanda image comes with two shortcuts for
@@ -316,6 +336,8 @@ was scored, set aside or ignored as a repeat.
   accuracy is always a week old, and drift is the early warning in between.
 - **The replay sets the clock.** It writes its simulated time on every message. So the clock keeps
   running when the worker or the labels fall behind, and wrongly dated purchases cannot touch it.
+  The mark is no proof, because any other sender could copy it. So the clock goes by the second newest
+  message among the partitions, and a single false one changes nothing.
 - **A wrong time is caught at once.** If all purchase times are five hours off, no drift number
   moves, and the accuracy only falls a week later. So each message's own time is compared with the
   time at which it was sent, and the model's input `hour` with the purchase's time.
@@ -350,7 +372,8 @@ was scored, set aside or ignored as a repeat.
   (Not if it freezes while receiving a model much larger than the 1.6 MB used here.)
 - **Rollback names the bad version.** `rollback 3` can be run twice, too early, or by two people at
   once without harm. "One step back" would hit the healthy model if version 3 never arrived. If the
-  champion is rolled back, the last good one takes over, or the one named with `--to`.
+  champion is rolled back, the last good one takes over, or the one named with `--to`. Naming a version
+  there also means that it counts as good again.
 - **MLflow proposes, the release log decides.** The alias `candidate` says what to try next. After a
   release, `champion` follows what really runs. Aliases alone have no history and no share, and a
   rollback must work even when MLflow does not.
@@ -361,29 +384,12 @@ was scored, set aside or ignored as a repeat.
   blind new version would miss whole bursts.
 - **The first warning needs no labels.** It is the agreement on alerts: of all purchases that either
   version flags, how many do both flag? Low means different, not worse. The verdict comes a week
-  later, when labels show the PR-AUC of both versions on the same purchases.
+  later, when labels show the PR-AUC of both versions on the same purchases. The dashboard shows it for
+  the newest trial only.
 - **A broken new version cannot stop the stream.** If it cannot be opened, raises an error or gives
   impossible scores, the champion answers, and the failure is counted. It cannot be promoted then.
 - **No canary tools for Kubernetes.** Those split web requests. Kafka hands out whole partitions, so
   the smallest share would be a third of all cards.
-
-## Kubernetes decisions
-
-- **Code is a rollout, a model is data.** Kubernetes replaces our programs when the code changes, and
-  the start script goes back if the new version does not start. A new model is only a row in the release log. So a
-  rollback of the model takes seconds, needs no new pod, and works the same under Compose.
-- **The databases stay outside the cluster**, as in many companies. Compose and Kubernetes share one set
-  of data and one release log, so a version that was rolled back cannot return by switching between
-  them. The cluster itself holds nothing worth keeping, except the graphs in Prometheus.
-- **A hanging program is restarted.** Compose only restarts programs that stop. Kubernetes also asks the
-  worker and the monitor for their metrics, which fail when the main loop stands still.
-- **The worker is a StatefulSet, although it stores nothing.** Its name stays the same, so Kafka gives a
-  restarted worker its cards back at once. A Deployment would give it a new name each time, and Kafka
-  would wait ten seconds for the old one.
-- **Restarts are quick.** Kubernetes normally waits longer after every crash, up to five minutes. Our
-  programs stop on purpose when something fails, so the limit is two seconds here.
-- **Pods have few rights:** a normal user, a read-only file system and no access to Kubernetes itself.
-  The node is a privileged container, because Kubernetes inside Docker needs that.
 
 Known limits:
 
@@ -392,8 +398,31 @@ Known limits:
   need the worker.
 - The API's answers are not stored. A request that began just before a rollback can still return the
   old version's answer.
-- If PostgreSQL's data is lost, so is the release log. Purchases read again from Kafka would then be
-  answered by the exported champion.
+- The API knows a card's purchases only as far as the worker has read them. If the worker is behind, the
+  API's scores miss the newest ones.
+- If only PostgreSQL's data is lost, the worker refuses to start until Redis is emptied as well, and says
+  how. Then it scores all purchases in Kafka again. The release log is gone, so the exported champion
+  answers them.
+
+## Kubernetes decisions
+
+- **Code is a rollout, a model is data.** Kubernetes replaces our programs when the code changes, and
+  the start script goes back if the new version is refused or does not start. A new model is only a row
+  in the release log. So a rollback of the model takes seconds, needs no new pod, and works the same
+  under Compose.
+- **The databases stay outside the cluster**, as in many companies. Compose and Kubernetes share one set
+  of data and one release log, so a version that was rolled back cannot return by switching between
+  them. The cluster itself holds nothing worth keeping, except the graphs in Prometheus.
+- **A hanging program is restarted.** Compose only restarts programs that stop. Kubernetes also asks the
+  worker and the monitor for their metrics, which fail when the main loop has stood still for a minute.
+  For the worker, that makes about 90 seconds until the restart (calculated, not measured).
+- **The worker is a StatefulSet, although it stores nothing.** Its name stays the same, so Kafka gives a
+  restarted worker its cards back at once. A Deployment would give it a new name each time, and Kafka
+  would wait ten seconds for the old one.
+- **Restarts are quick.** Kubernetes normally waits longer after every crash, up to five minutes. Our
+  programs stop on purpose when something fails, so the limit is two seconds here.
+- **Pods have few rights:** a normal user, a read-only file system and no access to Kubernetes itself.
+  The node is a privileged container, because Kubernetes inside Docker needs that.
 
 ## Fault decisions
 
@@ -402,16 +431,22 @@ Known limits:
 - **The same config gives the same experiment.** A fault begins on a fixed day of the stream, and whether a
   purchase is hit depends only on the seed and its id. The replay can crash in the middle, and a bad
   model is trained once and then used again. Its release is the one thing that is not exact to the
-  purchase: in a test it came two simulated minutes after the planned time.
+  purchase: in a test it came two simulated minutes after the planned time. How the platform copes also
+  depends on its champion, so the log names that as well.
 - **The platform cannot peek.** Nothing about the fault appears in its logs, its database or the messages
   in Kafka. Otherwise the AI investigator could look up the answer in week 8. One thing would give a bad
   model away: every version is stored with its test score. The investigator will not get to see it,
   because the fault stands for a model that looked fine before its release.
+- **It checks that the fault really happened.** At the end, the purchases in PostgreSQL are compared with
+  what the config says. If none arrived changed, for example because the replay looks into another folder,
+  the command says so. For a bad model it counts what the model scored. Without this, the log could claim
+  an experiment that never took place.
 - **It cleans up after itself.** The command can be killed at any moment and another one can go on. A new
   fault is refused while the bad model of an earlier one still runs.
-- **One fault at a time**, because two would have two causes.
+- **One fault at a time**, because two would have two causes. Two commands typed at the same moment take
+  turns, and the second one is refused.
 - **An old fault cannot strike again.** After the data is erased, the same simulated days come again. So a
-  fault only counts for the stream it was made for.
+  fault only counts for the stream it was made for, and a command that still waits for it gives up.
 - **The strengths were measured, not guessed.** The model hardly notices mixed-up labels: with 75% of them
   shuffled, PR-AUC only fell from 0.98 to 0.92. That is why "low" already means 90%.
 
@@ -435,6 +470,10 @@ purchases would be hit. All 10,916 were, and no other, although the replay was k
 All 872 purchases without an amount were set aside, and nothing else was. In a second test, the same
 config was used on two fresh streams, typed at different moments. Both times the same 753 purchases
 were hit.
+
+**To repeat it,** start an empty platform with `REPLAY_SPEED=7200` and inject the three files in
+`experiments/week-6` one after the other. Done once more, the same 10,916 purchases were hit, and each first
+sign came within ten simulated hours of the one in the table.
 
 ## Week 5 results
 
@@ -460,7 +499,8 @@ and the rollback is run twice. Afterwards:
 | Purchases without exactly one prediction and one label | 0 |
 | Answers of the bad version stored after the rollback | 0 |
 | Answers from a version that did not run at that moment | 0 |
-| Time for the whole command, on a laptop | 1.8 s |
+| Time until the rollback is in effect, on a laptop | 0.2 s |
+| Time for the whole command, with the bookkeeping in MLflow | 2.1 s |
 
 The locks were tried on their own as well: with three busy workers and 106 releases in 8 seconds, all
 3,892 batches were stored under the release that made them. A release waited 0.17 seconds at most.
@@ -474,7 +514,7 @@ Real data, one simulated day in twelve seconds, on a Mac with 8 GB of memory (Do
 | Killed three times in a row with `kill -9` | 5.8 s |
 | Its pod deleted by force | 2.5 s |
 | A version of the code that does not exist was rolled out, then undone | 2.5 s |
-| Frozen, so that it hangs without crashing | 34 s |
+| The whole process frozen, so that not even its metrics answer | 34 s |
 
 A new version of the code that crashes at once is the slowest case. The start script waits 90 seconds
 for it, then goes back to the old version. Until then purchases wait in Kafka, and none is lost.
@@ -541,16 +581,27 @@ The data contains no fraud after 22 December, so live PR-AUC disappears at the e
 
 This is a demo for one laptop, not a production system.
 
-- **Only this computer can connect.** Every port is bound to 127.0.0.1. That is why the API and
-  Prometheus have no login, and Kafka and Redis no password. Add both, and encryption, before
-  exposing any of it.
+- **Only this computer can connect.** Every open port is bound to 127.0.0.1, and Prometheus has none.
+  That is why the API has no login, and Kafka and Redis no password. Add both, and encryption, before
+  exposing any of it. Docker before version 28 did not enforce this against computers in the same network.
+- **Websites learn nothing.** A page in your browser can send requests to your own computer. The API and
+  Grafana do not let it read the answers. They also answer to a few fixed names only, such as `localhost`,
+  so no website can pass for one of them. The databases refuse whatever a browser sends.
+- **Programs on this computer are trusted.** A single damaged, extreme or oversized message stops nothing.
+  But whoever can write to Kafka could send false purchases and labels, delete the topics, or stop the
+  worker with data that is made for just that, for example many oversized messages at once.
 - **Grafana has no accounts.** Visitors can look but not change anything. The dashboard comes from
   a file in this repository.
-- **The containers have few rights.** Ours, Prometheus and Grafana run as normal users with a
-  read-only file system.
+- **The containers have few rights.** With Compose, all of them run as normal users and cannot get more
+  rights, and all but Redpanda have a read-only file system. With Kubernetes there is one exception: the
+  node is a privileged container.
 - **Only load models you trained yourself.** Model files are read with joblib, which can run code
   hidden inside a file. The platform keeps them in PostgreSQL, so whoever can write to the database
-  can run code in the worker and the API.
+  can run code in the worker and the API. It would end with the data: the file with which a new platform
+  starts is always made from MLflow, never from the database.
+- **Every Python package in the image has a fixed version**, so a new build cannot bring in others.
+- **Nobody is told how you use it.** MLflow, Redpanda and Grafana would send usage data to their makers.
+  That is switched off here. Only the page <http://localhost:8000/docs> loads a script from the internet.
 - **Card numbers are stored as they are.** That is fine only because they are simulated. Real ones
   would have to be replaced with tokens.
 - **GitHub Actions** are pinned to exact commits and can only read the repository.

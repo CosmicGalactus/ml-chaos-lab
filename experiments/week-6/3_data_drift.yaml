@@ -1,0 +1,5 @@
+type: data_drift
+severity: medium
+start_day: 36.7115    # 2020-11-08, 18:04 simulated time
+duration_days: 4
+seed: 1

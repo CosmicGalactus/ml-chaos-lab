@@ -100,11 +100,12 @@ spec:
           envFrom: [{configMapRef: {name: platform}}]
           resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 512Mi}}
           lifecycle: {preStop: {sleep: {seconds: 3}}}   # until no new requests are sent here
-          startupProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 2, failureThreshold: 90}
+          # The API only answers to known names, and Kubernetes would ask with the pod's address.
+          startupProbe: {httpGet: {path: /health, port: 8000, httpHeaders: &localhost [{name: Host, value: localhost}]}, periodSeconds: 2, failureThreshold: 90}
           # Not /health from here on. If PostgreSQL is down, a restart would not repair it, and the API
           # should go on saying so instead of being cut off.
-          readinessProbe: {httpGet: {path: /metrics/, port: 8000}, periodSeconds: 5, timeoutSeconds: 5}
-          livenessProbe: {httpGet: {path: /metrics/, port: 8000}, timeoutSeconds: 5}
+          readinessProbe: {httpGet: {path: /metrics/, port: 8000, httpHeaders: *localhost}, periodSeconds: 5, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /metrics/, port: 8000, httpHeaders: *localhost}, timeoutSeconds: 5}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts: [{name: tmp, mountPath: /tmp}]
       volumes: [{name: tmp, emptyDir: {}}]

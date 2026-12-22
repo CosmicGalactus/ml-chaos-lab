@@ -2,6 +2,8 @@
 
 import pandas as pd
 import pytest
+import redis
+from conftest import empty_our_redis
 
 from chaoslab.serving.card_store import DifferentDataError, HistoryNotReadyError
 
@@ -16,6 +18,16 @@ def purchase(ts, card="A"):
 
 def purchases_in_last_day(cards, ts, card="A"):
     return cards.load([card]).features(purchase(ts, card))["count_24h"]
+
+
+def test_the_tests_never_empty_a_redis_that_is_not_ours(redis_url, monkeypatch):
+    """Someone who tries this project may run another Redis on the same port."""
+    monkeypatch.delenv("CI", raising=False)
+    database = redis.Redis.from_url(redis_url)
+    database.set("somebody's data", "important")
+    with pytest.raises(pytest.skip.Exception):
+        empty_our_redis(database)
+    assert database.getdel("somebody's data") == b"important"
 
 
 def test_history_and_stream_position_are_saved_together(cards):
