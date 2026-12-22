@@ -144,7 +144,7 @@ def _measure(database, release, now, silent) -> list[Metric]:
     info, reference = database.facts(release.champion)
     metrics = [
         _gauge("release", "The number of the newest release, and what runs since then",
-               {(release.action, release.champion, release.canary or ""): release.id},
+               {(release.action, release.champion, release.canary or "none"): release.id},
                "action", "champion", "canary"),
         _gauge("canary_share", "Share of the purchases that the version on trial answers",
                {(): release.share}),

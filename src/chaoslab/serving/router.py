@@ -63,7 +63,7 @@ class Router:
             Answer(*new, release.canary, release.champion, *old)
             if goes_to_canary(txn_id, release.share)
             else Answer(*old, release.champion, release.canary, *new)
-            for (txn_id, _), old, new in zip(purchases, champion, canary)
+            for (txn_id, _), old, new in zip(purchases, champion, canary, strict=True)
         ]
 
     def _scorers(self, release: Release, load: Callable[[str], Bundle]) -> dict[str, Scorer | None]:

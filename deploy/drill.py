@@ -1,7 +1,7 @@
 """The bad release, for practice: try a useless model on the running platform, then replace it.
 
-Train the useless model first. The worker is killed twice, at the worst moments, and in the end SQL
-checks that nothing was lost and that the bad version never answered again.
+Train the useless model first. The worker is killed twice, during the trial and after the rollback.
+In the end, SQL checks that nothing was lost and that the bad version never answered again.
 
     python -m chaoslab.training.train --config configs/sample.yaml --shuffle-labels
     python deploy/drill.py --config configs/sample.yaml
@@ -97,6 +97,12 @@ def main() -> None:
         wait_for(f"all {expected} {table}",
                  lambda table=table: count(f"SELECT count(*) FROM {table}") == expected, args.patience)
     print(f"\n{expected} purchases, each with one prediction and one label")
+    # Without these two, the checks below would prove nothing.
+    answered = count("SELECT count(*) FROM predictions WHERE model_version = %(bad)s")
+    later = count(f"SELECT count(*) FROM predictions WHERE release_id >= {before.id}")
+    print(f"{answered} answered by the bad version during the trial, {later} scored after the rollback")
+    if not answered or not later:
+        sys.exit("FAILED: the trial or the time after it was empty")
     problems = {name: count(query) for name, query in CHECKS.items()}
     for name, number in problems.items():
         print(f"{number} {name}")

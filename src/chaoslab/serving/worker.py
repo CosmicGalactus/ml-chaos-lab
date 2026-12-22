@@ -110,7 +110,7 @@ class Worker:
                     kafka_partition=event.partition, kafka_offset=event.offset,
                     release_id=release.id, **answer._asdict(),
                 )
-                for (event, txn, seen), answer in zip(new, answers)
+                for (event, txn, seen), answer in zip(new, answers, strict=True)
             ]
             self.database.save(predictions, rejections)
         positions = {event.partition: event.offset for event in events}

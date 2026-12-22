@@ -43,6 +43,16 @@ class Odd:
         return scores
 
 
+class Short(Odd):
+    """A model that forgets some purchases when there are many."""
+
+    def __init__(self, model):
+        super().__init__(model, None)
+
+    def predict_proba(self, table):
+        return self._model.predict_proba(table)[:20]
+
+
 def with_model(bundle, model):
     file = io.BytesIO()
     joblib.dump(model, file)
@@ -114,6 +124,13 @@ def test_a_new_version_may_fail_on_one_purchase_and_go_on_later(bundle, scorer, 
     strange = [("strange", {**purchases[0][1], "category": "odd"})]
     assert [a.shadow_score for a in router.answer(trial, load, strange)] == [None]
     assert all(a.shadow_score is not None for a in router.answer(trial, load, purchases))
+
+
+def test_a_version_that_answers_too_few_purchases_counts_as_failed(bundle, scorer, purchases):
+    """Pairing up what is there would lose the rest without a word."""
+    short = with_model(as_version(bundle, "2"), Short(scorer.model))
+    answers = Router().answer(release(canary="2", share=0.5), {"1": bundle, "2": short}.get, purchases)
+    assert len(answers) == len(purchases) and {a.shadow_score for a in answers} == {None}
 
 
 def test_a_broken_champion_is_not_hidden(bundle, purchases):

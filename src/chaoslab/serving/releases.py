@@ -125,8 +125,10 @@ class Releases:
                 raise RefusedError(f"Version {version} failed to score {failed} purchases")
             return log.add("promote", version, version)
 
-    def rollback(self, version: str, reason: str = "") -> Release:
+    def rollback(self, version: str, reason: str = "", to: str | None = None) -> Release:
         """Stop a version, whatever it is doing. Doing it twice, or too early, does no harm.
+
+        If it is the champion, the last good one before it takes over, or the one named in `to`.
 
         It names the bad version on purpose. "One step back" would hit the healthy champion if the
         bad version was never released, or was rolled back a moment ago by someone else.
@@ -136,7 +138,8 @@ class Releases:
             if version == now.canary:
                 return log.add("rollback", version, now.champion, reason=reason)
             if version == now.champion:
-                return log.add("rollback", version, _champion_before(log.connection, version), reason=reason)
+                replacement = _replacement(history(log.connection), version, to)
+                return log.add("rollback", version, replacement, reason=reason)
             if version in _withdrawn(log.connection):
                 return now
             # It may just be on its way. Writing it down refuses it when it arrives.
@@ -230,10 +233,17 @@ def _withdrawn(connection: psycopg.Connection) -> set[str]:
     return {version for [version] in rows}
 
 
-def _champion_before(connection: psycopg.Connection, version: str) -> str:
-    """The newest earlier champion that was not rolled back itself."""
-    bad = {version, *_withdrawn(connection)}
-    for [champion] in connection.execute("SELECT champion FROM releases ORDER BY id DESC"):
-        if champion not in bad:
-            return champion
-    raise RefusedError(f"There is no earlier champion to replace version {version}")
+def _replacement(history: list[Release], bad: str, wanted: str | None) -> str:
+    """The champion to go back to."""
+    earlier = list(dict.fromkeys(r.champion for r in reversed(history) if r.champion != bad))
+    if wanted:
+        if wanted not in earlier:
+            raise RefusedError(f"Version {wanted} has not been champion, so it cannot take over")
+        return wanted
+    # What became of each version last. Being tried again does not make up for a rollback.
+    fate = {r.version: r.action for r in history if r.action != "canary"}
+    for version in earlier:
+        if fate[version] != "rollback":
+            return version
+    hint = f" To use one that was rolled back, add: --to {earlier[0]}" if earlier else ""
+    raise RefusedError(f"There is no earlier champion to replace version {bad}.{hint}")

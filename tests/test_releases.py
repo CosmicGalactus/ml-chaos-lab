@@ -131,6 +131,49 @@ def test_rolling_back_the_champion_also_ends_a_trial(on_trial, database):
     assert state(on_trial) == ("1", None)
 
 
+def promote(releases, database, version):
+    releases.canary(fake(version), 0.1, by_name=True)
+    store(database)
+    releases.promote(version)
+
+
+def test_a_version_that_is_only_tried_again_does_not_become_champion_by_a_rollback(running, database):
+    """Version 3 was champion and failed. A new trial does not make up for that."""
+    for version in ("2", "3"):
+        promote(running, database, version)
+    running.rollback("3")
+    running.canary(fake("3"), 0.01, by_name=True)
+    running.rollback("2")
+    assert state(running) == ("1", None)
+
+
+def test_a_withdrawn_version_that_was_promoted_again_counts_as_good_again(running, database):
+    promote(running, database, "2")
+    running.rollback("2")
+    promote(running, database, "2")
+    promote(running, database, "3")
+    running.rollback("3")
+    assert state(running) == ("2", None)
+
+
+def test_a_bad_champion_can_always_be_replaced_by_naming_the_replacement(running, database):
+    """The old champion was compared with the new one, and that trial was ended by a rollback."""
+    promote(running, database, "2")
+    running.canary(fake("1"), 0.1)
+    running.rollback("1")
+    with pytest.raises(RefusedError, match="--to"):
+        running.rollback("2")
+    running.rollback("2", to="1")
+    assert state(running) == ("1", None)
+
+
+def test_a_replacement_must_have_been_champion(on_trial, database):
+    on_trial.promote("2")
+    for never in ("2", "3"):
+        with pytest.raises(RefusedError, match="has not been champion"):
+            on_trial.rollback("2", to=never)
+
+
 def test_the_only_champion_cannot_be_rolled_back(running):
     with pytest.raises(RefusedError, match="no earlier champion"):
         running.rollback("1")

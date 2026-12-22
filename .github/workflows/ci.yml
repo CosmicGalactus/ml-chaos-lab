@@ -24,9 +24,9 @@ jobs:
       - run: python -m chaoslab.serving.export --config configs/sample.yaml
       - name: Train a useless model to practise with
         run: python -m chaoslab.training.train --config configs/sample.yaml --shuffle-labels
-      # The whole platform, replaying one simulated day in six seconds.
+      # The whole platform, replaying one simulated day in twelve seconds.
       - run: docker compose up --build -d --wait
-        env: {DATASET: sample, REPLAY_SPEED: 14400}
+        env: {DATASET: sample, REPLAY_SPEED: 7200}
       - run: curl -fsS http://localhost:8000/health
       - name: A bad model is replaced by one command, and no purchase or label is lost
         run: python deploy/drill.py --config configs/sample.yaml

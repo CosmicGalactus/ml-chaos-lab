@@ -32,6 +32,8 @@ WATCH_SECONDS = 30
 
 def canary(releases: Releases, config: dict, share: float, version: str | None = None) -> Release:
     """Put the candidate, or the version named, on trial."""
+    from mlflow.exceptions import MlflowException
+
     from chaoslab.serving.export import build
     from chaoslab.serving.scorer import Scorer
 
@@ -42,7 +44,11 @@ def canary(releases: Releases, config: dict, share: float, version: str | None =
     chosen = version or _alias(client, name, "candidate")
     if chosen is None:
         raise RefusedError(f"No version of {name} has the alias 'candidate'. Train one first")
-    if version is None and "rolled_back" in client.get_model_version(name, chosen).tags:
+    try:
+        tags = client.get_model_version(name, chosen).tags
+    except MlflowException as error:
+        raise RefusedError(f"MLflow knows no version {chosen} of {name}") from error
+    if version is None and "rolled_back" in tags:
         raise RefusedError(f"Version {chosen} was rolled back. To try it again, use --version")
     bundle = build(config, chosen)
     Scorer.open(bundle)  # a model that cannot even score here is not worth trying
@@ -51,8 +57,15 @@ def canary(releases: Releases, config: dict, share: float, version: str | None =
 
 def update_registry(releases: Releases, config: dict, champion_file: str) -> None:
     """Make MLflow and the exported champion say what the platform runs."""
-    release, withdrawn, history = releases.newest(), releases.withdrawn(), releases.history()
-    champion, (client, name) = releases.model(release.champion), _registry(config)
+    client, name = _registry(config)
+    done = None
+    while done != releases.newest():  # someone else may release at the same time
+        done = releases.newest()
+        _follow(releases, done, client, name, champion_file)
+
+
+def _follow(releases: Releases, release: Release, client, name: str, champion_file: str) -> None:
+    withdrawn, history, champion = releases.withdrawn(), releases.history(), releases.model(release.champion)
     if champion.info["model"] != name:
         raise RefusedError(f"The platform runs {champion.info['model']}, but the config is for {name}")
     if _alias(client, name, "champion") != release.champion:
@@ -85,8 +98,8 @@ def watch(url: str, release: Release, seconds: float = WATCH_SECONDS) -> str:
                 scored, failed = connection.execute(query, [release.id]).fetchone()
         if failed:
             raise NotWorkingError(
-                f"Version {release.canary} is on trial but cannot score, so the champion answers"
-                f" everything. Stop the trial with: rollback {release.canary}"
+                f"Version {release.canary} is on trial but failed to score {failed} purchases, which"
+                f" the champion answered. Stop the trial with: rollback {release.canary}"
             )
         if scored:
             return f"It works: {scored} purchases scored so far."
@@ -124,8 +137,9 @@ def main() -> None:
             command.add_argument("version")
         if name == "rollback":
             command.add_argument("--reason", default="")
+            command.add_argument("--to", help="the version that takes over, if not the last good one")
     args = parser.parse_args()
-    url, config = settings.DATABASE_URL, load_config(args.config)
+    url = settings.DATABASE_URL
     releases = Releases(url)
 
     try:
@@ -136,11 +150,13 @@ def main() -> None:
                       f"{describe(release)}{note}")
             return
         if args.command == "canary":
-            release = canary(releases, config, args.share, args.version)
+            release = canary(releases, load_config(args.config), args.share, args.version)
         elif args.command == "promote":
             release = releases.promote(args.version)
         else:
-            release = releases.rollback(args.version, args.reason)
+            release = releases.rollback(args.version, args.reason, args.to)
+            if args.version not in {r.version for r in releases.history() if r.action != "rollback"}:
+                print(f"Version {args.version} never ran here. If it arrives, it will be refused.")
         print(describe(release), flush=True)
     except RefusedError as error:
         sys.exit(f"Refused, nothing has changed: {error}")
@@ -149,7 +165,7 @@ def main() -> None:
 
     # The platform has changed by now. What follows is only bookkeeping and a look at the result.
     try:
-        update_registry(releases, config, settings.CHAMPION_FILE)
+        update_registry(releases, load_config(args.config), settings.CHAMPION_FILE)
     except Exception as error:  # noqa: BLE001 - whatever it is, the next step is the same
         sys.exit(f"MLflow could not follow: {error}\nRun the same command again to finish.")
     if args.command != "rollback":
@@ -157,6 +173,8 @@ def main() -> None:
             print(watch(url, release))
         except NotWorkingError as error:
             sys.exit(str(error))
+        except psycopg.Error as error:
+            sys.exit(f"The release went through, but PostgreSQL stopped answering: {error}")
 
 
 if __name__ == "__main__":

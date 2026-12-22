@@ -1,5 +1,9 @@
 """The release command: the platform first, then the registry follows."""
 
+import os
+import subprocess
+import sys
+
 import mlflow
 import pytest
 from conftest import as_version
@@ -100,6 +104,41 @@ def test_a_registry_for_other_data_is_left_alone(worker, releases, lab, champion
     with pytest.raises(RefusedError, match="fraud-unit"):
         command.update_registry(releases, {**lab, "name": "real"}, champion_file)
     assert not champion_file.exists()
+
+
+def test_the_registry_follows_the_newest_release_even_if_two_commands_overlap(
+    worker, releases, lab, registry, champion_file, monkeypatch
+):
+    command.canary(releases, lab, 0.5, "2")
+    worker.process([event(0)])
+    releases.promote("2")
+    models, read = [], releases.model
+
+    def rollback_meanwhile(version):
+        if not models:
+            releases.rollback("2")
+        models.append(version)
+        return read(version)
+
+    monkeypatch.setattr(releases, "model", rollback_meanwhile)
+    command.update_registry(releases, lab, champion_file)
+    assert aliases(registry)["champion"] == "1" and Bundle.read(champion_file).version == "1"
+
+
+def test_a_version_that_does_not_exist_is_refused(worker, releases, lab):
+    with pytest.raises(RefusedError, match="99"):
+        command.canary(releases, lab, 0.5, "99")
+
+
+def test_a_rollback_needs_neither_a_config_nor_the_registry(worker, bundle, releases, database_url, tmp_path):
+    """It must work from any folder, and while MLflow is broken."""
+    releases.canary(as_version(bundle, "2"), 0.5)
+    ran = subprocess.run(
+        [sys.executable, "-m", "chaoslab.serving.release", "rollback", "2"],
+        cwd=tmp_path, env={**os.environ, "DATABASE_URL": database_url}, capture_output=True, text=True, check=False,
+    )
+    assert releases.newest().canary is None
+    assert ran.returncode == 1 and "champion is version 1" in ran.stdout and "Run the same" in ran.stderr
 
 
 def test_it_says_whether_the_new_version_really_works(worker, bundle, releases, database_url):

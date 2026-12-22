@@ -32,7 +32,7 @@
    "id": 1,
    "type": "stat",
    "title": "Live PR-AUC",
-   "description": "How well the model ranks fraud above normal purchases, over the last 7 simulated days of labels. 1 is perfect, and random guessing would score about 0.003. Labels arrive 7 simulated days late, and it takes 20 frauds for a number that means something, so the first one appears after about 8 days. No number later on means that too few frauds were labelled in that week, that most purchases were never scored, that labels stopped arriving, or that the replay or the monitor is not running.",
+   "description": "How well the model ranks fraud above normal purchases, over the last 7 simulated days of labels. 1 is perfect, and random guessing would score about 0.003. Labels arrive 7 simulated days late, and it takes 20 frauds for a number that means something, so the first one appears after about 8 days. No number later on means that too few frauds were labelled in that week, that most purchases were never scored, that labels stopped arriving, that the replay or the monitor is not running, or that the champion is new and has scored too little so far.",
    "gridPos": {
     "x": 0,
     "y": 0,
@@ -259,7 +259,7 @@
    "id": 5,
    "type": "stat",
    "title": "Alerts a day",
-   "description": "Raised in the last simulated day, for a review team to look at. The threshold was chosen for about 20 a day.",
+   "description": "Raised in the last simulated day, for a review team to look at. The threshold was chosen for about 20 a day. During a trial, both versions raise some of them.",
    "gridPos": {
     "x": 13,
     "y": 0,
@@ -566,7 +566,7 @@
    "id": 10,
    "type": "timeseries",
    "title": "Recall and precision",
-   "description": "Recall is the share of frauds that raised an alert. Precision is the share of alerts that were fraud. Both over the same 7 days of labels. Many more normal purchases lower precision, but not recall.",
+   "description": "Recall is the share of frauds that the champion flags, also where a version on trial answered. Precision is the share of alerts that were fraud. Both over the same 7 days of labels. Many more normal purchases lower precision, but not recall.",
    "gridPos": {
     "x": 12,
     "y": 5,
@@ -820,7 +820,7 @@
     "defaults": {
      "unit": "locale",
      "decimals": 0,
-     "noValue": "no trial",
+     "noValue": "no data",
      "color": {
       "mode": "fixed",
       "fixedColor": "text"

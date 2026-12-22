@@ -294,8 +294,10 @@ was scored, set aside or ignored as a repeat.
   stores its answers, and holds a shared lock. A release waits for those transactions, and the next
   ones wait for it. So once a rollback returns, the bad version cannot store another answer. This
   even holds for a worker that froze in the middle of a batch: PostgreSQL ends it after 10 seconds.
+  (Not if it freezes while receiving a model much larger than the 1.6 MB used here.)
 - **Rollback names the bad version.** `rollback 3` can be run twice, too early, or by two people at
-  once without harm. "One step back" would hit the healthy model if version 3 never arrived.
+  once without harm. "One step back" would hit the healthy model if version 3 never arrived. If the
+  champion is rolled back, the last good one takes over, or the one named with `--to`.
 - **MLflow proposes, the release log decides.** The alias `candidate` says what to try next. After a
   release, `champion` follows what really runs. Aliases alone have no history and no share, and a
   rollback must work even when MLflow does not.
@@ -314,8 +316,9 @@ was scored, set aside or ignored as a repeat.
 
 Known limits:
 
-- Both versions run in one process. One that crashes Python itself, or uses up the memory, would stop
-  the worker until someone rolls back. The rollback does not need the worker.
+- Both versions run in one process. One that crashes Python itself, uses up the memory or needs more
+  than 10 seconds for a batch would stop the worker until someone rolls back. The rollback does not
+  need the worker.
 - The API's answers are not stored. A request that began just before a rollback can still return the
   old version's answer.
 - If PostgreSQL's data is lost, so is the release log. Purchases read again from Kafka would then be
@@ -323,7 +326,35 @@ Known limits:
 
 ## Week 5 results
 
-@@WEEK5@@
+One simulated day took twelve seconds. Two versions went on trial on the real data, each answering 10%
+of the purchases:
+
+| | Version 1, healthy but older | Version 3, trained on shuffled labels |
+|---|---|---|
+| Purchases both versions scored | 16,442 | 13,399 |
+| Flagged by both / only the champion / only the new one | 100 / 16 / 20 | 0 / 94 / 91 |
+| Agreement on alerts, no labels needed | 74% | 0% |
+| PR-AUC on the same purchases, a week later (champion / new) | 0.925 / 0.928 | 0.987 / 0.008 |
+
+These are single runs, so the numbers show the direction and are not yet limits for an automatic
+rollback. They also leave out the hard case: a version that is only slightly worse.
+
+**One command replaced the bad model.** In a drill that CI repeats for every change, the useless model
+answers half of the purchases, the worker is killed during the trial and again after the rollback,
+and the rollback is run twice. Afterwards:
+
+| Check on 3,662 purchases | Result |
+|---|---|
+| Purchases without exactly one prediction and one label | 0 |
+| Answers of the bad version stored after the rollback | 0 |
+| Answers from a version that did not run at that moment | 0 |
+| Time for the whole command, on a laptop | 1.8 s |
+
+The locks were tried on their own as well: with three busy workers and 106 releases in 8 seconds, all
+3,892 batches were stored under the release that made them. A release waited 0.17 seconds at most.
+
+A review found two sequences of commands in which a rollback chose the wrong version or refused to
+work. Both are fixed and have tests.
 
 ## Week 4 results
 

@@ -40,6 +40,8 @@ class Scorer:
     def score(self, features: list[dict]) -> list[tuple[float, bool]]:
         """The score and whether it raises an alert, one pair per purchase in the same order."""
         scores = self.model.predict_proba(pd.DataFrame(features)[FEATURES])[:, 1]
+        if len(scores) != len(features):
+            raise BrokenModelError(f"Version {self.info['version']} left out some purchases")
         if not ((scores >= 0) & (scores <= 1)).all():  # also catches "not a number"
             raise BrokenModelError(f"Version {self.info['version']} gave a score outside 0 to 1")
         return [(float(score), bool(score >= self.info["threshold"])) for score in scores]
