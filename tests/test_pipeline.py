@@ -1,12 +1,17 @@
 """End to end on fake data: raw CSV -> prepared blocks -> registered model."""
 
 import json
+import os
+import subprocess
+import sys
 
 import mlflow
+import numpy as np
 import pandas as pd
+import pytest
 
 from chaoslab.features.card import FEATURES, CardHistory
-from chaoslab.training.train import fit_lightgbm
+from chaoslab.training.train import fit_lightgbm, mix_labels
 
 
 def test_prepare_reports_fraud_rate_dates_missing_values_and_cutoffs(run):
@@ -44,6 +49,24 @@ def test_retraining_never_replaces_the_champion_by_itself(run):
     client = mlflow.MlflowClient(f"sqlite:///{run['root']}/mlflow.db")
     assert int(client.get_model_version_by_alias("fraud-unit", "champion").version) == 1
     assert int(client.get_model_version_by_alias("fraud-unit", "candidate").version) == 2
+
+
+def test_mlflow_does_not_report_to_its_makers():
+    """By default it sends what it is used for. It leaves that out in tests and in CI, so look from outside."""
+    look = "import chaoslab, mlflow.telemetry.utils as t; print(t.is_telemetry_disabled())"
+    env = {"PATH": os.environ["PATH"], "PYTHONPATH": os.environ.get("PYTHONPATH", "")}
+    says = subprocess.run([sys.executable, "-c", look], env=env, capture_output=True, text=True, check=True)
+    assert says.stdout.strip() == "True"
+
+
+@pytest.mark.parametrize("share", [0.9, 0.97])
+def test_only_the_wanted_share_of_the_labels_is_mixed(share):
+    """A weaker fault mixes fewer. The number of frauds stays the same."""
+    labels = pd.Series(np.random.default_rng(1).random(200_000) < 0.5).astype(int)
+    mixed = mix_labels(labels, share, np.random.default_rng(2))
+    assert mixed.sum() == labels.sum()
+    assert (mixed != labels.to_numpy()).mean() == pytest.approx(share / 2, abs=0.01)  # half of them match by luck
+    assert (mix_labels(labels, 0, np.random.default_rng(2)) == labels.to_numpy()).all()
 
 
 def test_shuffled_labels_make_a_useless_model_that_can_be_recognised(lab):

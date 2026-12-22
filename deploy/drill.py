@@ -8,21 +8,18 @@ In the end, SQL checks that nothing was lost and that the bad version never answ
 """
 
 import argparse
-import json
 import subprocess
 import sys
 import time
-import urllib.parse
-import urllib.request
 
 import psycopg
 import pyarrow.parquet as pq
+from check_dashboard import ask
 
 from chaoslab import settings
 from chaoslab.config import load_config
 from chaoslab.serving.releases import Releases
 
-PROMETHEUS = "http://127.0.0.1:9090/api/v1/query?"
 KILL = "docker compose kill worker && docker compose start worker"
 CHECKS = {
     "answers of the bad version after the rollback": """
@@ -43,9 +40,8 @@ def release(*arguments: str) -> None:
     subprocess.run([sys.executable, "-m", "chaoslab.serving.release", *arguments], check=True)
 
 
-def ask(query: str) -> float | None:
-    with urllib.request.urlopen(PROMETHEUS + urllib.parse.urlencode({"query": query})) as answer:
-        result = json.load(answer)["data"]["result"]
+def reading(query: str) -> float | None:
+    result = ask(query)
     return float(result[0]["value"][1]) if result else None
 
 
@@ -78,7 +74,7 @@ def main() -> None:
     print(f"\nVersion {bad} answers half of the purchases. Killing the worker.", flush=True)
     subprocess.run(args.kill, shell=True, check=True, capture_output=True)
 
-    agreement = wait_for("the versions are compared", lambda: ask("chaoslab_trial_agreement"), args.patience)
+    agreement = wait_for("the versions are compared", lambda: reading("chaoslab_trial_agreement"), args.patience)
     print(f"Both versions agree on {agreement:.0%} of the alerts, which is far too little.\n", flush=True)
     if agreement > 0.3:
         sys.exit("FAILED: a useless model should not agree with the champion")

@@ -10,6 +10,7 @@ import psycopg
 import redis
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_client import make_asgi_app
 from pydantic import BaseModel
@@ -34,8 +35,10 @@ class Prediction(BaseModel):
 def create_app(cards: CardStore | None = None, database_url: str | None = None) -> FastAPI:
     cards = cards or CardStore(settings.REDIS_URL)
     database_url = database_url or settings.DATABASE_URL
-    app, router = FastAPI(title="ML Chaos Lab fraud API"), Router()
+    app, router = FastAPI(title="ML Chaos Lab fraud API", redoc_url=None), Router()
     app.mount("/metrics", make_asgi_app())  # lets Prometheus see whether the API is up
+    # Otherwise a website could give this computer a name of its own, and read the answers.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "api"])
 
     @app.exception_handler(RequestValidationError)
     def refuse(_request: Request, error: RequestValidationError) -> JSONResponse:
@@ -58,6 +61,8 @@ def create_app(cards: CardStore | None = None, database_url: str | None = None) 
 
         It asks PostgreSQL each time which release runs. An answer from memory could come from a
         model that was rolled back a moment ago.
+
+        It knows a card's purchases only as far as the worker has read them.
         """
         txn = transaction.to_txn()
         try:

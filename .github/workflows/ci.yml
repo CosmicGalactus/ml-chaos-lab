@@ -13,7 +13,7 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with: {python-version: "3.13", cache: pip}
-      - run: pip install -e ".[dev]"
+      - run: pip install -c requirements-serving.txt -e ".[dev]"
       - run: ruff check src tests deploy
       # The tests use real services. In CI they fail, not skip, if a service is missing.
       - run: docker compose up -d --wait redis postgres redpanda
@@ -28,6 +28,11 @@ jobs:
       - run: docker compose up --build -d --wait
         env: {DATASET: sample, REPLAY_SPEED: 7200}
       - run: curl -fsS http://localhost:8000/health
+      - name: An injected fault hits every purchase that it should
+        run: |
+          sed 's/^start_day: .*/start_day: 5/; s/^duration_days: .*/duration_days: 1/' experiments/faults/data_drift.yaml > one_day.yaml
+          python -m chaoslab.chaos.inject one_day.yaml --config configs/sample.yaml | tee fault.txt
+          grep -E ' ([1-9][0-9]*) of \1 planned' fault.txt
       - name: A bad model is replaced by one command, and no purchase or label is lost
         run: python deploy/drill.py --config configs/sample.yaml
       # The sample is too small for the drift check and for accuracy within the trial. Tests cover both.
@@ -53,7 +58,7 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with: {python-version: "3.13", cache: pip}
-      - run: pip install -e .
+      - run: pip install -c requirements-serving.txt -e .
       - name: Install k3d, but only if the file is the known one
         run: |
           curl -fsSLo k3d https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64

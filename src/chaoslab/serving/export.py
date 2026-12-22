@@ -19,7 +19,7 @@ from chaoslab import settings
 from chaoslab.config import load_config
 from chaoslab.features.card import FEATURES
 from chaoslab.monitoring.drift import make_reference
-from chaoslab.serving.bundle import Bundle
+from chaoslab.serving.bundle import Bundle, data_id
 
 
 def build(config: dict, version: str | None = None) -> Bundle:
@@ -33,8 +33,9 @@ def build(config: dict, version: str | None = None) -> Bundle:
     uri = f"models:/{name}/{version}"
     model = mlflow.sklearn.load_model(uri)
 
-    # What normal inputs and scores look like, so the monitor can tell when they change. The
-    # validation block is the newest data the model was not fitted on, so its scores are honest.
+    # What normal inputs and scores look like, so the monitor can tell when they change. This comes
+    # from the validation block: no tree was fitted on it, and the test block is only for the final
+    # score.
     valid = pd.read_parquet(Path(config["processed_dir"]) / "valid.parquet")
     inputs = valid[FEATURES]
     scores = model.predict_proba(inputs)[:, 1]
@@ -48,6 +49,7 @@ def build(config: dict, version: str | None = None) -> Bundle:
         "model": name,
         "version": str(version),
         "run_id": run_id,
+        "data": data_id(Path(config["processed_dir"]) / "cards.json"),
         "threshold": mlflow.models.get_model_info(uri).metadata["threshold"],
         "test_pr_auc": client.get_run(run_id).data.metrics["test_pr_auc"],
         "examples": {"inputs": rows.to_dict("records"), "scores": scores[chosen].tolist()},

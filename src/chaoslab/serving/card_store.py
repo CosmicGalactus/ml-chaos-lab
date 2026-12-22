@@ -4,7 +4,6 @@ Having one writer is what makes this safe without locks: Kafka sends every purch
 to the same partition, so one worker sees them all, in order.
 """
 
-import hashlib
 import json
 from collections.abc import Iterable
 from pathlib import Path
@@ -12,6 +11,7 @@ from pathlib import Path
 import redis
 
 from chaoslab.features.card import CardHistory
+from chaoslab.serving.bundle import data_id
 from chaoslab.stream import StalePositionError
 
 READY = "cards:ready"
@@ -25,64 +25,72 @@ class DifferentDataError(RuntimeError):
     """Redis holds history that began from another data file, so the new cards would look new."""
 
 
+class LoadedHistory(CardHistory):
+    """Cards from Redis, which notices if anyone else changes them before they are saved."""
+
+    watching: redis.client.Pipeline | None = None
+
+
 class CardStore:
     def __init__(self, url: str) -> None:
         self._redis = redis.Redis.from_url(url, socket_timeout=2, socket_connect_timeout=2)
 
     def seed(self, path: str | Path) -> bool:
         """Load the starting history, unless Redis already has it. Says whether it did."""
-        content = Path(path).read_bytes()
-        fingerprint = hashlib.sha256(content).hexdigest()
         # MSETNX sets every key or none, so this can never overwrite newer history.
-        if self._redis.msetnx({READY: fingerprint, **_as_json(json.loads(content))}):
+        if self._redis.msetnx({READY: data_id(path), **_as_json(json.loads(Path(path).read_text()))}):
             return True
-        if self._redis.get(READY) != fingerprint.encode():
+        if self.data() != data_id(path):
             raise DifferentDataError(
                 "Redis holds card history from other data. To start over: docker compose down -v"
             )
         return False
 
+    def data(self) -> str | None:
+        """Which dataset the histories began from, see `data_id`."""
+        found = self._redis.get(READY)
+        return found and found.decode()
+
     def load(
         self, card_ids: Iterable[str], batch_starts: dict[int, int] | None = None
-    ) -> CardHistory:
-        """Read some cards. The worker also passes the first offset of its batch, per partition."""
+    ) -> LoadedHistory:
+        """Read some cards. The worker also passes the first offset of its batch, per partition.
+
+        Then Redis watches everything that was read until `save`. If anyone else changes one of these
+        cards or positions in between, the save fails. So a worker that was paused and replaced can
+        never overwrite newer history.
+        """
         card_ids, batch_starts = list(dict.fromkeys(card_ids)), batch_starts or {}
-        ready, *saved = self._redis.mget(
-            [READY, *map(_position_key, batch_starts), *map(_card_key, card_ids)]
-        )
+        keys = [READY, *map(_position_key, batch_starts), *map(_card_key, card_ids)]
+        watching = self._redis.pipeline() if batch_starts else None
+        if watching:
+            watching.watch(*keys)
+        ready, *saved = (watching or self._redis).mget(keys)
         if ready is None:
             raise HistoryNotReadyError("Card history has not been loaded into Redis yet")
         _check_positions(batch_starts, saved)
         saved = saved[len(batch_starts):]
         found = {c: json.loads(state) for c, state in zip(card_ids, saved) if state is not None}
-        return CardHistory.from_dict(found)
+        history = LoadedHistory.from_dict(found)
+        history.watching = watching
+        return history
 
-    def save(
-        self,
-        history: CardHistory,
-        positions: dict[int, int],
-        batch_starts: dict[int, int] | None = None,
-    ) -> None:
+    def save(self, history: LoadedHistory, positions: dict[int, int]) -> None:
         """Save card histories and the last stream offset they include, per partition.
 
         MSET applies all of it at once. After any crash the two still agree, so the worker can
         carry on right after the saved position without missing or repeating a purchase.
-
-        WATCH makes the save fail if another worker moves a position between the check and the
-        save. So a worker that was paused and replaced can never overwrite newer history.
         """
-        batch_starts = batch_starts or {}
-        with self._redis.pipeline() as pipe:
-            if batch_starts:
-                keys = [_position_key(partition) for partition in batch_starts]
-                pipe.watch(*keys)
-                _check_positions(batch_starts, pipe.mget(keys))
+        with history.watching or self._redis.pipeline() as pipe:
             pipe.multi()
             pipe.mset({
                 **_as_json(history.to_dict()),
                 **{_position_key(p): offset for p, offset in positions.items()},
             })
-            pipe.execute()
+            try:
+                pipe.execute()
+            except redis.WatchError as error:
+                raise StalePositionError("Someone else has changed these cards meanwhile") from error
 
     def position(self, partition: int) -> int | None:
         """Offset of the last purchase included in the saved histories, if there is one."""

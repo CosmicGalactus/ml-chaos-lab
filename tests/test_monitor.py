@@ -76,7 +76,7 @@ def fill(database, count, first, last, *, fraud=0.1, good=True, version="1", lab
             for i in range(count)
         ], [])
     if labelled:
-        labels = [Label(txn_id=ids[i], is_fraud=is_fraud[i], ts=times[i] + WEEK) for i in range(count)]
+        labels = [Label(txn_id=ids[i], is_fraud=bool(is_fraud[i]), ts=times[i] + WEEK) for i in range(count)]
         database.save_labels(labels)
     return is_fraud, scores
 
@@ -99,7 +99,7 @@ def fill_trial(database, count, first, last, release, *, agree=True, failed=0, s
     database.save(stored, [])
     if labelled:
         database.save_labels([
-            Label(txn_id=f"t-{start + i}", is_fraud=is_fraud[i], ts=times[i] + WEEK) for i in range(count)
+            Label(txn_id=f"t-{start + i}", is_fraud=bool(is_fraud[i]), ts=times[i] + WEEK) for i in range(count)
         ])
     return is_fraud, old, new
 
@@ -421,7 +421,7 @@ def test_old_measurements_are_never_served_as_current(monkeypatch):
 
 
 def send(topic, *values, **options):
-    producer = Producer({"bootstrap.servers": KAFKA})
+    producer = Producer({"bootstrap.servers": KAFKA, "batch.size": 50_000})
     for value in values:
         producer.produce(topic, value, partition=0, **options)
     producer.flush(10)
@@ -457,6 +457,23 @@ def test_broken_and_repeated_labels_do_no_harm(database, topics, query):
     assert query("SELECT txn_id, is_fraud, known_at FROM labels") == [("a", True, datetime(2020, 10, 10))]
     send(topics.labels, label("c"))
     assert read_labels(database, topics, 1) == 1  # it goes on after the broken ones
+
+
+def test_an_enormous_label_is_stepped_over(database, topics, query):
+    """A few kilobytes that unpack to more than any reader should accept."""
+    sender = Producer({"bootstrap.servers": KAFKA, "compression.type": "zstd", "message.max.bytes": 200_000_000})
+    sender.produce(topics.labels, b" " * (101 * 2**20), partition=0)
+    sender.flush(30)
+    send(topics.labels, label("a"))
+    before = count_of("labels", outcome="invalid")
+    labels = LabelCollector(KAFKA, topics.labels, database)
+    deadline = time.monotonic() + 20
+    while not labels.has({0: 1}) and time.monotonic() < deadline:
+        labels.collect()
+    labels.consumer.close()
+    assert query("SELECT txn_id FROM labels") == [("a",)]
+    assert count_of("labels", outcome="invalid") == before + 1
+    assert database.label_position(0) == 1
 
 
 def test_a_corrected_label_replaces_the_wrong_one_and_is_counted(database, topics, query):
@@ -581,9 +598,10 @@ def test_the_clock_is_the_replays_own_time_whatever_others_send(topics, stream):
     replay(stream, KAFKA, topics, 1e9)
     send(topics.transactions, wrong)
     last_label = pd.read_parquet(stream)["ts"].max() + WEEK  # labels go on after the purchases
-    assert clock.now() == last_label
+    end = clock.now()  # the second newest label among all partitions
+    assert timedelta(0) <= last_label - end < timedelta(hours=12)
     replay(stream, KAFKA, topics, 1e9)  # sends the last few again, which must not turn it back
-    assert SimulatedClock(KAFKA, topics).now() == last_label
+    assert SimulatedClock(KAFKA, topics).now() >= end
 
 
 def test_the_clock_says_how_long_the_replay_has_been_silent(topics):
@@ -591,16 +609,40 @@ def test_the_clock_says_how_long_the_replay_has_been_silent(topics):
     send(topics.transactions, b"{}", headers=replay_headers(NOW), timestamp=int(sent * 1000))
     send(topics.transactions, b"from someone else")
     assert 100 <= clock.look().silent < 110
-    send(topics.labels, b"{}", headers=replay_headers(NOW))
+    for topic in topics:  # the replay always reaches several partitions
+        send(topic, b"{}", headers=replay_headers(NOW))
     assert clock.look().silent < 10
 
 
-def test_an_empty_or_old_copy_does_not_confuse_the_clock(topics):
-    clock = SimulatedClock(KAFKA, topics)
+def test_an_empty_copy_does_not_confuse_the_clock(topics):
     send(topics.labels, b"{}", None, headers=replay_headers(NOW))
-    assert clock.look().now == NOW and clock.look().labels == {0: 1}
-    send(topics.labels, b"{}", headers=replay_headers(NOW - DAY))
-    assert clock.look().now == NOW
+    moment = SimulatedClock(KAFKA, topics).look()
+    assert moment.now == NOW and moment.labels == {0: 1}
+
+
+@pytest.mark.parametrize("wrong", [NOW - 9 * DAY, NOW + 9 * DAY, datetime(9999, 1, 1), datetime(1, 1, 1)])
+def test_one_message_with_a_wrong_time_cannot_move_the_clock(topics, wrong):
+    """Anyone who can write to Kafka can copy the header of the replay."""
+    clock, producer = SimulatedClock(KAFKA, topics), Producer({"bootstrap.servers": KAFKA})
+    for topic, partition in ((topics.transactions, 0), (topics.transactions, 1), (topics.labels, 2)):
+        producer.produce(topic, b"{}", partition=partition, headers=replay_headers(NOW))
+    producer.flush(10)
+    assert clock.now() == NOW
+    producer.produce(topics.transactions, b"{}", partition=0, headers=replay_headers(wrong))
+    producer.flush(10)
+    assert clock.now() == NOW
+    assert SimulatedClock(KAFKA, topics).now() == NOW
+
+
+def test_one_message_cannot_hide_that_the_replay_has_stopped(topics):
+    clock, producer = SimulatedClock(KAFKA, topics), Producer({"bootstrap.servers": KAFKA})
+    an_hour_ago = int(time.time() - 3600) * 1000
+    for partition in range(3):
+        producer.produce(topics.labels, b"{}", partition=partition, headers=replay_headers(NOW), timestamp=an_hour_ago)
+    producer.flush(10)
+    producer.produce(topics.transactions, b"{}", partition=0, headers=replay_headers(NOW))
+    producer.flush(10)
+    assert clock.look().silent == pytest.approx(3600, abs=30)
 
 
 def test_live_accuracy_of_a_whole_stream_equals_the_offline_one(
@@ -618,7 +660,7 @@ def test_live_accuracy_of_a_whole_stream_equals_the_offline_one(
     read_labels(database, topics, len(purchases))
 
     now = SimulatedClock(KAFKA, topics).now()
-    window = purchases[purchases["ts"] > now - 2 * WEEK]
+    window = purchases[(purchases["ts"] > now - 2 * WEEK) & (purchases["ts"] <= now - WEEK)]
     scores = scorer.model.predict_proba(offline.loc[window["txn_id"], FEATURES])[:, 1]
     offline_result = evaluate(
         window["is_fraud"], scores, scores >= run["first"]["threshold"], window["ts"]

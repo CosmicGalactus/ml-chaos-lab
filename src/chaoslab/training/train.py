@@ -67,6 +67,14 @@ FAULT_TAG = "made_for_fault"
 MODELS = {"logistic_regression": fit_logistic, "lightgbm": fit_lightgbm}
 
 
+def mix_labels(labels: pd.Series, share: float, rng: np.random.Generator) -> np.ndarray:
+    """Pick this share of the labels, and deal them out again among the same purchases."""
+    mixed = labels.to_numpy().copy()
+    chosen = np.flatnonzero(rng.random(len(mixed)) < share)
+    mixed[chosen] = rng.permutation(mixed[chosen])
+    return mixed
+
+
 def _score(model: Pipeline, block: pd.DataFrame) -> np.ndarray:
     return model.predict_proba(block[FEATURES])[:, 1]
 
@@ -85,10 +93,8 @@ def train(
         # The test block stays true, so its score in the registry shows how bad the model is.
         rng = np.random.default_rng(seed)
         for block in ("train", "valid"):
-            labels = blocks[block]["is_fraud"].to_numpy().copy()
-            chosen = np.flatnonzero(rng.random(len(labels)) < shuffle_labels)
-            labels[chosen] = rng.permutation(labels[chosen])
-            blocks[block] = blocks[block].assign(is_fraud=labels)
+            mixed = mix_labels(blocks[block]["is_fraud"], shuffle_labels, rng)
+            blocks[block] = blocks[block].assign(is_fraud=mixed)
     valid, test = blocks["valid"], blocks["test"]
 
     # Each config gets its own experiment and registry name, so a model trained on

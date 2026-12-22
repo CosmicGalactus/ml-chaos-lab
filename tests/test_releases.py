@@ -167,6 +167,38 @@ def test_a_bad_champion_can_always_be_replaced_by_naming_the_replacement(running
     assert state(running) == ("1", None)
 
 
+def test_a_champion_that_was_put_back_on_purpose_counts_as_good_again(running, database):
+    """Someone looked at it and chose it with --to. The next rollback must not pass it over."""
+    for version in ("2", "3"):
+        promote(running, database, version)
+    running.rollback("2")
+    running.rollback("3", to="2")
+    assert running.withdrawn() == {"3"}
+    promote(running, database, "4")
+    running.rollback("4")
+    assert state(running) == ("2", None)
+
+
+def test_after_a_rescue_with_to_the_next_rollback_works_without_it(running, database):
+    promote(running, database, "2")
+    running.canary(fake("1"), 0.1)
+    running.rollback("1")  # only the end of a comparison
+    running.rollback("2", to="1")
+    promote(running, database, "3")
+    running.rollback("3")
+    assert state(running) == ("1", None)
+
+
+def test_the_purchases_of_a_trial_are_still_counted_after_the_next_one_began(running, database):
+    """The injector asks how much its bad model scored, maybe long after someone has replaced it."""
+    running.canary(fake("2"), 0.5)
+    store(database, 7)
+    running.rollback("2")
+    running.canary(fake("3"), 0.5)
+    store(database, 2)
+    assert [running.scored_by(version) for version in ("2", "3", "4")] == [7, 2, 0]
+
+
 def test_a_replacement_must_have_been_champion(on_trial, database):
     on_trial.promote("2")
     for never in ("2", "3"):

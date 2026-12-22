@@ -2,6 +2,10 @@
 
 The replay writes its time on every message it sends. So this clock keeps running when the worker or
 the labels fall behind, and wrongly dated purchases cannot touch it.
+
+The header is only a mark, no proof: anyone who can write to Kafka can copy it. All partitions move on
+together, so the clock goes by the second newest message among them. One forged or repeated message
+then changes nothing.
 """
 
 import time
@@ -15,13 +19,18 @@ from chaoslab.stream import PARTITIONS, Topics, newest, open_viewer, replay_time
 
 class Moment(NamedTuple):
     now: datetime  # simulated
-    silent: float  # real seconds since the replay last sent something
+    sent_at: float  # when the replay said so, in real seconds
     labels: dict[int, int]  # the offset of the newest label in each partition
+
+    @property
+    def silent(self) -> float:
+        """Real seconds since then."""
+        return max(0.0, time.time() - self.sent_at)
 
 
 class SimulatedClock:
     def __init__(self, servers: str, topics: Topics) -> None:
-        self._viewer, self._topics, self._latest = open_viewer(servers, "clock"), topics, datetime.min
+        self._viewer, self._topics = open_viewer(servers, "clock"), topics
 
     def look(self) -> Moment | None:
         """None until the replay has sent something."""
@@ -33,11 +42,11 @@ class SimulatedClock:
         found = {place: message for place, message in found.items() if message is not None}
         if not found:
             return None
-        # Never backwards, even if someone sends an old message again.
-        self._latest = max(self._latest, *map(replay_time, found.values()))
+        times = sorted(map(replay_time, found.values()))
+        sent_at = sorted(message.timestamp()[1] / 1000 for message in found.values())
         return Moment(
-            now=self._latest,
-            silent=max(0.0, time.time() - max(m.timestamp()[1] for m in found.values()) / 1000),
+            now=times[-2:][0],  # the second newest, or the only one
+            sent_at=sent_at[-2:][0],
             labels={p: m.offset() for (topic, p), m in found.items() if topic == self._topics.labels},
         )
 

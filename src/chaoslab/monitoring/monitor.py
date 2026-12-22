@@ -30,8 +30,10 @@ from chaoslab.stream import (
     TOPICS,
     WRONG_TIME,
     create_topic,
+    is_unreadable,
     open_consumer,
     replay_time,
+    step_over,
 )
 from chaoslab.training.metrics import evaluate
 
@@ -83,10 +85,17 @@ class LabelCollector:
 
     def collect(self) -> int:
         """Store whatever labels have arrived. Returns how many messages that were."""
-        messages, labels = self.consumer.consume(1_000, timeout=1), []
+        labels, until, unreadable = [], {}, {}
+        messages = self.consumer.consume(1_000, timeout=1)
         for message in messages:
+            if is_unreadable(message):
+                unreadable[message.partition()] = message.topic()
+                continue
             if message.error():
                 raise KafkaException(message.error())
+            if message.partition() in unreadable:
+                continue  # it is read again after the step over
+            until[message.partition()] = message.offset()
             try:
                 label = Label.model_validate_json(message.value() or b"")
             except ValidationError:
@@ -98,8 +107,11 @@ class LabelCollector:
             sent_at = replay_time(message)
             if sent_at and abs(label.ts - sent_at) > TIME_TOLERANCE:
                 WRONG_TIME.labels(TOPICS.labels).inc()
-        if messages:
-            until = {m.partition(): m.offset() for m in messages}
+        for partition, offset in step_over(self.consumer, unreadable, self._stored | until).items():
+            log.warning("skipped something unreadable: %d/%d", partition, offset)
+            LABELS.labels("invalid").inc()
+            until[partition] = offset
+        if until:
             after = {partition: self._stored[partition] for partition in until}
             for outcome, count in self.database.save_labels(labels, after, until).items():
                 LABELS.labels(outcome).inc(count)

@@ -111,13 +111,17 @@ def known_card(run):
     return next(iter(json.loads((run["root"] / "processed" / "cards.json").read_text())))
 
 
-def need(service: str, port: int) -> None:
+def missing(service: str, why: str) -> None:
     """Without the service, skip on a laptop but fail in CI, where it must be running."""
+    message = f"{service}: {why}. Try: docker compose up -d --wait redis postgres redpanda"
+    pytest.fail(message) if os.environ.get("CI") else pytest.skip(message)
+
+
+def need(service: str, port: int) -> None:
     try:
         socket.create_connection(("127.0.0.1", port), timeout=2).close()
     except OSError:
-        message = f"{service} is not running. Try: docker compose up -d --wait redis postgres redpanda"
-        pytest.fail(message) if os.environ.get("CI") else pytest.skip(message)
+        missing(service, "not running")
 
 
 @pytest.fixture
@@ -125,8 +129,16 @@ def redis_url():
     """Real Redis, on a numbered database that the live platform (number 0) never uses."""
     need("Redis", 6379)
     url = f"redis://127.0.0.1:6379/{os.environ.get('TEST_REDIS_DB', '15')}"
-    redis.Redis.from_url(url).flushdb()
+    empty_our_redis(redis.Redis.from_url(url))
     return url
+
+
+def empty_our_redis(database: redis.Redis) -> None:
+    """Someone may run a Redis of their own on this port. Its data must survive our tests."""
+    foreign = [key for key in database.scan_iter(count=1_000) if not key.startswith((b"card:", b"cards:", b"position:"))]
+    if foreign:
+        missing("Redis", "there is another one with data that is not ours")
+    database.flushdb()
 
 
 @pytest.fixture
@@ -145,6 +157,10 @@ def cards(empty_cards, run):
 def database_url():
     """A throwaway database on the real server, so the live platform's rows are never touched."""
     need("PostgreSQL", 5432)
+    try:
+        psycopg.connect("postgresql://chaoslab:chaoslab@127.0.0.1:5432/chaoslab", connect_timeout=5).close()
+    except psycopg.OperationalError:
+        missing("PostgreSQL", "there is another one that does not know us")
     server, name = "postgresql://chaoslab:chaoslab@127.0.0.1:5432", f"test_{uuid.uuid4().hex[:12]}"
     with psycopg.connect(f"{server}/chaoslab", autocommit=True) as admin:
         admin.execute(f"CREATE DATABASE {name}")

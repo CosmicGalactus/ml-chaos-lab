@@ -22,6 +22,10 @@ PARTITIONS = 3
 
 LABEL_DELAY = timedelta(days=7)
 
+# A purchase has about 350 bytes. But a compressed message of 33 KB can hold a gigabyte, so without a
+# limit a single one could use up the memory of every reader.
+MAX_BATCH_BYTES = 100_000
+
 # Clocks are never perfectly equal, and after a restart the replay sends a few messages late.
 TIME_TOLERANCE = timedelta(minutes=30)
 WRONG_TIME = Counter(
@@ -48,7 +52,8 @@ class StalePositionError(RuntimeError):
 def create_topic(servers: str, topic: str) -> None:
     """Create the topic unless it already exists."""
     # Keep events forever: if Redis or PostgreSQL is ever lost, reading them again rebuilds it.
-    new = NewTopic(topic, PARTITIONS, replication_factor=1, config={"retention.ms": "-1"})
+    config = {"retention.ms": "-1", "max.message.bytes": str(MAX_BATCH_BYTES)}
+    new = NewTopic(topic, PARTITIONS, replication_factor=1, config=config)
     admin = AdminClient({"bootstrap.servers": servers})  # must outlive the request below
     try:
         admin.create_topics([new])[topic].result(30)
@@ -126,10 +131,35 @@ def _messages(viewer, topic, partition, first, end) -> Iterator[Message]:
         message = viewer.poll(10)
         if message is None:
             raise TimeoutError(f"Could not read the end of {topic}, partition {partition}")
+        if is_unreadable(message):
+            first += 1
+            viewer.assign([TopicPartition(topic, partition, first)])
+            continue
         if message.error():
             raise KafkaException(message.error())
         first = message.offset() + 1
         yield message
+
+
+def is_unreadable(message: Message) -> bool:
+    """Whether this stands for messages that cannot be unpacked, for example because they would be
+    larger than 100 MB. The client would report them again for ever, see `step_over`."""
+    return bool(message.error()) and message.error().code() == KafkaError._BAD_COMPRESSION
+
+
+def step_over(consumer: Consumer, unreadable: dict[int, str], done: dict[int, int | None]) -> dict[int, int]:
+    """Leave out one offset in each partition where something cannot be unpacked, and go on after it.
+
+    `unreadable` holds the topic for each such partition, and `done` the last offset that was read
+    there. Returns the offsets that were left out. If there are several in one batch, the client
+    reports the next one, and so on until the batch is over.
+    """
+    skipped = {}
+    for partition, topic in unreadable.items():
+        last = done.get(partition)
+        skipped[partition] = 0 if last is None else last + 1
+        consumer.seek(TopicPartition(topic, partition, skipped[partition] + 1))
+    return skipped
 
 
 def replay_headers(simulated_time: datetime) -> list[tuple[str, bytes]]:
@@ -152,7 +182,8 @@ def parse_time(text: str | bytes | None) -> datetime | None:
         time = datetime.fromisoformat(text.decode() if isinstance(text, bytes) else text)
     except (TypeError, ValueError):
         return None
-    return None if time.tzinfo else time
+    # Far outside, simple sums with days would fail.
+    return time if time.tzinfo is None and 1900 < time.year < 2200 else None
 
 
 def _headers(message: Message) -> dict[str, bytes | None]:

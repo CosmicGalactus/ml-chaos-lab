@@ -1,0 +1,5 @@
+type: bad_model
+severity: high
+start_day: 23.7233    # 2020-10-26, 18:21 simulated time
+duration_days: 4
+seed: 1

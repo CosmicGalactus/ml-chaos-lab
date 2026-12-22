@@ -25,6 +25,7 @@ from chaoslab.chaos.faults import FaultFile, stream_id
 from chaoslab.monitoring.clock import SimulatedClock
 from chaoslab.stream import (
     LABEL_DELAY,
+    MAX_BATCH_BYTES,
     PARTITIONS,
     TOPICS,
     Topics,
@@ -44,35 +45,33 @@ class Outgoing(NamedTuple):
     txn_id: str
     topic: str
     key: str
-    value: bytes
+    event: dict
 
 
 def timeline(
     path: str | Path,
     topics: Topics,
     after: Mapping[str, tuple[str, str] | None] | None = None,
-    change: Callable[[dict, datetime], dict] = lambda purchase, _: purchase,
 ) -> Iterator[Outgoing]:
     """Purchases and labels together, in the order in which the bank gets to know them.
 
-    `after` holds the (time, id) of the last message that each topic already has. `change` may alter
-    a purchase just before it is sent.
+    `after` holds the (time, id) of the last message that each topic already has.
     """
     after = after or {}
     return heapq.merge(
-        _purchases(path, topics.transactions, after.get(topics.transactions), change),
+        _purchases(path, topics.transactions, after.get(topics.transactions)),
         _labels(path, topics.labels, after.get(topics.labels)),
         key=lambda message: message.due,
     )
 
 
-def _purchases(path, topic, after, change) -> Iterator[Outgoing]:
+def _purchases(path, topic, after) -> Iterator[Outgoing]:
     for row in _rows(path):
         due, txn_id = row["ts"], row["txn_id"]
         if after is None or (due.isoformat(), txn_id) > after:
             del row["is_fraud"]
             dates = {"ts": due.isoformat(), "dob": row["dob"].date().isoformat()}
-            yield Outgoing(due, txn_id, topic, row["card"], _encode(change({**row, **dates}, due)))
+            yield Outgoing(due, txn_id, topic, row["card"], {**row, **dates})
 
 
 def _labels(path, topic, after) -> Iterator[Outgoing]:
@@ -80,17 +79,13 @@ def _labels(path, topic, after) -> Iterator[Outgoing]:
         due, txn_id = row["ts"] + LABEL_DELAY, row["txn_id"]
         if after is None or (due.isoformat(), txn_id) > after:
             label = {"txn_id": txn_id, "is_fraud": bool(row["is_fraud"]), "ts": due.isoformat()}
-            yield Outgoing(due, txn_id, topic, txn_id, _encode(label))
+            yield Outgoing(due, txn_id, topic, txn_id, label)
 
 
 def _rows(path: str | Path) -> Iterator[dict]:
     """The stream block in time order, read bit by bit to save memory."""
     for batch in pq.ParquetFile(path).iter_batches(batch_size=5_000):
         yield from batch.to_pylist()
-
-
-def _encode(event: dict) -> bytes:
-    return json.dumps(event).encode()
 
 
 def paced(
@@ -146,7 +141,7 @@ def _time_and_id(message: Message) -> tuple[str, str] | None:
     try:
         event = json.loads(message.value())
         time, txn_id = parse_time(event["ts"]), event["txn_id"]
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, RecursionError):  # the last one: endless brackets
         return None
     if time is None or time > sent_at or not isinstance(txn_id, str):
         return None
@@ -185,10 +180,16 @@ def replay(
     # while an earlier one is dropped, and resuming would not notice the gap.
     producer = Producer({
         "bootstrap.servers": servers, "enable.idempotence": True, "message.timeout.ms": 0,
+        "batch.size": MAX_BATCH_BYTES // 2,  # stay well below what the topic accepts
     })
     sent, day, simulated_time = Counter(), None, start
-    change = [FaultFile(fault_file, stream_id(servers)).change] if fault_file else []
-    for message in paced(timeline(path, topics, after, *change), speed, start):
+    faults = FaultFile(fault_file, stream_id(servers)) if fault_file else None
+    for message in paced(timeline(path, topics, after), speed, start):
+        event = message.event
+        if faults and message.topic == topics.transactions:
+            # Only now, when it is due. At night it has been waiting for a while, and a fault that was
+            # injected meanwhile would miss it.
+            event = faults.change(event, message.due)
         # An overdue message goes out now, so it does not turn the clock back.
         simulated_time = max(simulated_time or message.due, message.due)
         if message.due.date() != day:
@@ -197,7 +198,7 @@ def replay(
         while True:
             try:
                 producer.produce(
-                    message.topic, message.value, message.key,
+                    message.topic, json.dumps(event).encode(), message.key,
                     on_delivery=delivered, headers=replay_headers(simulated_time),
                 )
                 break

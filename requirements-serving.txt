@@ -1,4 +1,6 @@
-# Exact versions for the Docker image. They must match the versions that trained the model.
+# Exact versions of every package in the Docker image. Training must use the same ones, because a model
+# file is only safe to open with the versions that wrote it. So install with this file as well:
+#     pip install -c requirements-serving.txt -e ".[dev]"
 confluent-kafka==2.16.2
 fastapi==0.168.4
 joblib==1.6.0
@@ -6,8 +8,8 @@ lightgbm==4.7.0
 numpy==2.5.5
 pandas==3.1.2
 prometheus-client==0.27.0
-psycopg==3.3.10
 psycopg-binary==3.3.10
+psycopg==3.3.10
 pyarrow==26.0.1
 pydantic==2.14.4
 PyYAML==6.0.5
@@ -15,3 +17,22 @@ redis==8.2.1
 scikit-learn==1.10.0
 scipy==1.18.1
 uvicorn==0.58.0
+
+# What the packages above bring along. The Docker build fails if one is missing here.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+cloudpickle==3.1.3
+h11==0.16.0
+idna==3.22
+narwhals==2.31.0
+opentelemetry-api==1.46.2
+pydantic_core==2.50.5
+python-dateutil==2.9.0.post0
+six==1.17.0
+starlette==1.11.2
+threadpoolctl==3.8.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6

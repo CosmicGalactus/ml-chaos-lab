@@ -18,22 +18,29 @@ from pydantic import ValidationError
 from chaoslab import settings
 from chaoslab.features.card import OutOfOrderError
 from chaoslab.serving.bundle import Bundle
-from chaoslab.serving.card_store import CardStore
+from chaoslab.serving.card_store import CardStore, DifferentDataError
 from chaoslab.serving.database import Database, Prediction, Rejection
 from chaoslab.serving.releases import Release, Releases, describe
 from chaoslab.serving.router import Router
 from chaoslab.serving.schema import Transaction
 from chaoslab.serving.scorer import Scorer
 from chaoslab.stream import (
+    PARTITIONS,
     TIME_TOLERANCE,
     TOPICS,
     WRONG_TIME,
+    StalePositionError,
     create_topic,
+    is_unreadable,
     open_consumer,
     replay_time,
+    step_over,
 )
 
 BATCH_SIZE = 500
+# Per card. Each purchase looks at the card's whole last day, so without a limit a flood on one card
+# would take longer and longer. The busiest real card makes 36.
+MAX_PER_DAY = 10_000
 WAIT_SECONDS = 0.2    # how long to collect a batch: longer is more efficient, but slower to react
 REPORT_SECONDS = 10
 HANGS_AFTER = 60
@@ -57,6 +64,7 @@ class Event(NamedTuple):
     offset: int
     value: bytes | None
     sent_at: datetime | None = None  # simulated time, if the sender wrote it on the message
+    readable: bool = True
 
 
 class Worker:
@@ -72,9 +80,16 @@ class Worker:
           same features. Purchases with an answer keep it, even if another model runs by now
         - after the second, the saved position is past this batch, so it is never read again
         """
-        batch_starts, valid, rejections = {}, [], []
+        batch_starts, last, valid, rejections = {}, {}, [], []
         for event in events:
             batch_starts.setdefault(event.partition, event.offset)
+            expected = last.get(event.partition, event.offset - 1) + 1
+            if event.offset != expected:
+                raise StalePositionError(f"Partition {event.partition}: message {expected} is missing")
+            last[event.partition] = event.offset
+            if not event.readable:
+                rejections.append(_reject(event, "invalid", "event: cannot be unpacked"))
+                continue
             try:
                 valid.append((event, Transaction.model_validate_json(event.value or b"").to_txn()))
             except ValidationError as error:
@@ -95,10 +110,14 @@ class Worker:
                     rejections.append(_reject(event, "invalid", problem))
                     continue
                 try:
-                    accepted.append((event, txn, history.features(txn)))
+                    seen = history.features(txn)
                 except OutOfOrderError as error:
                     rejections.append(_reject(event, "out_of_order", str(error)))
                     continue
+                if seen["count_24h"] >= MAX_PER_DAY:
+                    rejections.append(_reject(event, "invalid", "card: too many purchases in a day"))
+                    continue
+                accepted.append((event, txn, seen))
                 history.add(txn)
                 first_seen[txn["txn_id"]] = here  # only now: a refused copy must not hide a good one
 
@@ -115,8 +134,7 @@ class Worker:
                 for (event, txn, seen), answer in zip(new, answers, strict=True)
             ]
             self.database.save(predictions, rejections)
-        positions = {event.partition: event.offset for event in events}
-        self.cards.save(history, positions, batch_starts)
+        self.cards.save(history, last)
 
         counts = Counter(rejection.reason for rejection in rejections)
         counts["scored"] = len(accepted)
@@ -149,21 +167,31 @@ def _explain(error: ValidationError) -> str:
 
 def step(consumer: Consumer, worker: Worker) -> Counter:
     """Handle whatever has arrived. The counts are empty if nothing has."""
-    messages = consumer.consume(BATCH_SIZE, timeout=WAIT_SECONDS)
-    for message in messages:
-        if message.error():
+    messages, unreadable = [], {}
+    for message in consumer.consume(BATCH_SIZE, timeout=WAIT_SECONDS):
+        if is_unreadable(message):
+            unreadable[message.partition()] = message.topic()
+        elif message.error():
             raise KafkaException(message.error())
-    if not messages:
+        elif message.partition() not in unreadable:
+            messages.append(message)
+    events = [Event(m.partition(), m.offset(), m.value(), replay_time(m)) for m in messages]
+    done = {partition: worker.cards.position(partition) for partition in unreadable}
+    done |= {event.partition: event.offset for event in events}
+    events += [
+        Event(partition, offset, None, readable=False)
+        for partition, offset in step_over(consumer, unreadable, done).items()
+    ]
+    if not events:
         return Counter()
-    counts = worker.process(
-        [Event(m.partition(), m.offset(), m.value(), replay_time(m)) for m in messages]
-    )
+    counts = worker.process(events)
     for outcome, count in counts.items():
         EVENTS.labels(outcome).inc(count)
     for message in messages:
         DELAY.observe(time.time() - message.timestamp()[1] / 1000)
     # Redis holds the real position. This only lets Kafka's own tools show how far behind we are.
-    consumer.commit(asynchronous=True)
+    if messages:
+        consumer.commit(asynchronous=True)
     return counts
 
 
@@ -186,11 +214,29 @@ class Heartbeat(Collector):
         return []
 
 
-def install_first_release(releases: Releases, path: str | Path) -> Release:
+class LostDatabaseError(RuntimeError):
+    """PostgreSQL has forgotten what the platform has done, but Redis has not."""
+
+
+def install_first_release(releases: Releases, path: str | Path, cards: CardStore) -> Release:
     """A fresh platform starts with the exported champion. After that, the release log decides."""
+    # In this order. The other way round, a second worker could do both steps in between.
+    has_scored = any(cards.position(partition) is not None for partition in range(PARTITIONS))
     release = releases.newest()
     if release is None:
+        if has_scored:
+            # Going on from the position in Redis would leave out everything scored before.
+            raise LostDatabaseError(
+                "PostgreSQL has lost its data. To score all purchases in Kafka again, empty Redis as"
+                " well: docker compose exec redis redis-cli flushall"
+            )
         bundle = Bundle.read(path)
+        if bundle.info.get("data") != cards.data():
+            raise DifferentDataError(
+                f"{path} holds {bundle.info['model']}, but it was not exported for the data that the"
+                " platform runs on, or by an older version of this project. Export the champion again:"
+                " python -m chaoslab.serving.export --config configs/..."
+            )
         Scorer.open(bundle)  # better to stop here than to release a model that does not work
         release = releases.start(bundle)
     return release
@@ -208,7 +254,7 @@ def main() -> None:
         log.info("loaded the starting card histories into Redis")
     create_topic(settings.KAFKA_SERVERS, TOPICS.transactions)
     worker = Worker(cards, Database(settings.DATABASE_URL))
-    release = install_first_release(Releases(settings.DATABASE_URL), settings.CHAMPION_FILE)
+    release = install_first_release(Releases(settings.DATABASE_URL), settings.CHAMPION_FILE, cards)
     consumer = open_consumer(
         settings.KAFKA_SERVERS, TOPICS.transactions, "worker", last_offset=cards.position
     )

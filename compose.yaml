@@ -25,6 +25,8 @@ x-app: &app
 
 services:
   redpanda:   # speaks the Kafka protocol
+    <<: *locked
+    read_only: false   # it writes its own settings when it starts
     image: redpandadata/redpanda:v26.2.8
     restart: unless-stopped
     command:
@@ -52,6 +54,8 @@ services:
       retries: 20
 
   redis:
+    <<: *locked
+    user: redis
     image: redis:8.12.2-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]   # card history survives a restart
@@ -66,6 +70,9 @@ services:
       retries: 10
 
   postgres:
+    <<: *locked
+    user: postgres
+    tmpfs: [/tmp, "/var/run/postgresql:uid=70,gid=70"]
     image: postgres:18.7-alpine
     restart: unless-stopped
     environment:
@@ -130,7 +137,9 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
-    ports: ["127.0.0.1:9090:9090"]
+      # By default, it lets every website read its answers. So this names none, and there is no port. (On
+      # Linux, a browser can reach a container even without one.) Grafana shows the numbers anyway.
+      - --web.cors.origin=none
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus:/prometheus
@@ -152,7 +161,11 @@ services:
       GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/chaoslab.json
       PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}   # deploy/k3d.sh points it to Kubernetes
-      # Do not contact grafana.com.
+      # Only answer to the name localhost, so no website can reach it through a name of its own. This
+      # does not cover its page /metrics, which nobody needs here.
+      GF_SERVER_ENFORCE_DOMAIN: "true"
+      GF_METRICS_ENABLED: "false"
+      # Send no usage data to the makers of Grafana, and do not ask them for updates.
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
@@ -179,11 +192,13 @@ configs:
     # 2. Refuse transactions. Nothing here uses them, and their end markers leave gaps in the
     #    offsets, which look like lost purchases to the worker.
     # 3. Keep going until 1 GB of disk space is left. The default of 5 GB is meant for servers.
+    # 4. Send no usage data to the makers of Redpanda.
     # Redpanda reads this only when it starts for the first time, on an empty volume.
     content: |
       write_caching_default: "false"
       enable_transactions: false
       storage_min_free_bytes: 1073741824
+      enable_metrics_reporter: false
 
 networks:
   default:
