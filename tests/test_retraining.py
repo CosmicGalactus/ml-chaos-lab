@@ -455,3 +455,36 @@ def test_recovery_and_retraining_work_together(platform, database, database_url,
     found = platform.incident()
     assert (found.action, found.outcome) == ("retrain", "repaired") and found.closed_at
     assert found.eased_at - found.acted_at == DAY
+
+
+def test_the_purchases_that_judge_the_model_did_not_teach_it(platform, monkeypatch):
+    fit, judge, seen = retrain.fit, gate.judge, {}
+    monkeypatch.setattr(retrain, "fit", lambda old, new: seen.update(learned=new["ts"]) or fit(old, new))
+    monkeypatch.setattr(gate, "judge", lambda judged, *models: seen.update(judged=judged["ts"]) or judge(judged, *models))
+    platform.alarm()
+    platform.sell(frauds=100)
+    platform.retraining().advance()
+    assert seen["learned"].max() < seen["judged"].min()
+
+
+def test_a_retrained_model_keeps_to_the_budget_for_false_alerts(platform, lab):
+    platform.alarm()
+    platform.sell(frauds=100)
+    platform.retraining().advance()
+    [run] = [run for run in mlflow.search_runs(experiment_names=["fraud-unit"], output_format="list")
+             if "learned_until" in run.data.params]
+    result = run.data.metrics
+    false_alerts = result["test_alerts_per_day"] * (1 - result["test_precision"])
+    assert 0 < false_alerts <= lab["alerts_per_day"] / 2 + 0.01
+
+
+def test_recovery_goes_on_if_a_human_has_started_the_trial(platform, releases, database_url, database, monkeypatch):
+    platform.alarm()
+    platform.sell(frauds=100)
+    incident = platform.retraining().train(platform.retraining().due())
+    releases.canary(build(platform.config, "4"), 0.1, by_name=True)
+    monkeypatch.setattr(retrain, "watch", lambda *_: None)  # not a single purchase was scored
+    platform.retraining().release(incident)
+    assert platform.incident().retraining["state"] == "releasing"
+    database.save_round(ALARM + DAY, {"champion": "1", "canary": "4"})
+    assert Recovery(database_url).step()

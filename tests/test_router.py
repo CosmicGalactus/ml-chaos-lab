@@ -151,9 +151,14 @@ def test_models_are_loaded_once_per_release(bundle, purchases):
     assert loaded == ["1", "2", "1"]
 
 
-def test_the_exported_file_holds_everything_and_is_never_half_written(bundle, tmp_path):
+def test_the_exported_file_holds_everything_and_is_never_half_written(bundle, tmp_path, monkeypatch):
     path = tmp_path / "serving" / "champion.zip"
     bundle.write(path)
     bundle._replace(info={**bundle.info, "version": "9"}).write(path)
     assert type(bundle).read(path).version == "9"
     assert [file.name for file in path.parent.iterdir()] == ["champion.zip"]
+
+    monkeypatch.setattr("chaoslab.serving.bundle.os.replace", lambda *_: (_ for _ in ()).throw(OSError("crash")))
+    with pytest.raises(OSError):
+        bundle.write(path)
+    assert type(bundle).read(path).version == "9"  # the old one is still whole

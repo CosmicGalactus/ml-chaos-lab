@@ -1,78 +1,23 @@
 """Recovery with real PostgreSQL. The rounds of the monitor are made up here, one every two hours."""
 
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
-from conftest import as_version
+from conftest import MODEL, START, as_version
 from prometheus_client import CollectorRegistry
-from test_rules import HEALTHY
 
-from chaoslab.recovery.incidents import Incidents, decide, describe
+from chaoslab.recovery.incidents import decide, describe
 from chaoslab.recovery.policy import CALL_A_HUMAN
 from chaoslab.recovery.recover import Overview, Recovery
 from chaoslab.recovery.rules import Diagnosis, Evidence, diagnose
-from chaoslab.serving.bundle import Bundle
 from chaoslab.serving.database import Rejection
 
-START = datetime(2020, 11, 1)
 HOUR, DAY = timedelta(hours=1), timedelta(days=1)
-MODEL = Bundle({"model": "fraud-unit", "version": "1", "run_id": "a"}, {}, b"")
 
 BAD_TRIAL = {"trial_agreement": 0.05}
 BROKEN = {"processed_recently[nobody]": 300}
 DRIFT = {"drift_psi[amount, 1d]": 0.4}
-NORMAL = {**HEALTHY, "canary": None, "alert_share[1]": 0.009, "expected_alert_share[1]": 0.008}
-
-
-class Platform:
-    """A platform without a worker and a monitor. It says itself what they would have measured."""
-
-    def __init__(self, url, database, releases):
-        self.url, self.database, self.releases = url, database, releases
-        self.incidents, self.now = Incidents(url), START
-        self.restart()
-
-    def restart(self, **options):
-        self.recovery = Recovery(self.url, **options)
-
-    def measure(self, hours=2.0, without=(), **more):
-        """One more round, that recovery has not seen yet. What runs is taken from the release log."""
-        self.now += timedelta(hours=hours)
-        release = self.releases.newest()
-        numbers = {**NORMAL, "champion": release.champion, "canary": release.canary, **more}
-        self.database.save_round(self.now, {k: v for k, v in numbers.items() if k not in without})
-        return self.now
-
-    def look(self, hours=2.0, **more):
-        now = self.measure(hours, **more)
-        self.recovery.step()
-        return now
-
-    def look_for(self, days, **more):
-        for _ in range(round(days * 12)):
-            self.look(**more)
-
-    def newest(self):
-        return self.incidents.all()[-1]
-
-    def is_quiet(self):
-        return not self.incidents.all(only_open=True)
-
-    def log(self):
-        return [(r.action, r.version, r.reason) for r in self.releases.history()]
-
-
-@pytest.fixture
-def platform(database_url, database, releases):
-    releases.start(MODEL)
-    return Platform(database_url, database, releases)
-
-
-@pytest.fixture
-def trial(platform):
-    platform.releases.canary(as_version(MODEL, "2"), 0.1)
-    return platform
 
 
 def set_aside(platform, count, first, *, answered, start=0):
@@ -649,3 +594,24 @@ def test_an_incident_can_be_read_in_one_line(trial):
     line = describe(trial.newest())
     for part in ("1", "2020-11-01 02:00", "trial_looks_bad 2", "bad_model", "roll back", "repaired after 2 h"):
         assert part in line
+
+
+@pytest.mark.parametrize(("goes_on", "outcome"), [(False, "over by itself"), (True, "human")])
+def test_purchases_between_the_alarm_and_the_rules_are_no_reason_to_call_a_human(platform, goes_on, outcome):
+    """The sender may be repaired just after the alarm. A few purchases came too early for the rules."""
+    platform.look(**BROKEN)
+    set_aside(platform, 5, platform.now + timedelta(minutes=1), answered=0)
+    platform.look_for(days=1.5, **(BROKEN if goes_on else {}))
+    assert platform.newest().outcome == outcome
+
+
+def test_the_rules_have_to_answer_nearly_all(platform):
+    platform.look(**BROKEN)
+    set_aside(platform, 100, platform.now + timedelta(minutes=1), answered=50)
+    platform.look(**BROKEN)
+    first, answered, unanswered = platform.incidents.answered_by_rules(platform.newest().acted_at)
+    assert (answered, unanswered) == (50, 0) and first  # what came before the first answer does not count
+    set_aside(platform, 100, platform.now + timedelta(minutes=1), answered=0, start=100)
+    platform.incidents.change(1, outcome=None, eased_at=None)
+    platform.look(**BROKEN)
+    assert platform.newest().outcome is None

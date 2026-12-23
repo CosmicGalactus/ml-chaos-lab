@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -9,9 +10,10 @@ import mlflow
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 from chaoslab.features.card import FEATURES, CardHistory
-from chaoslab.training.train import fit_lightgbm, mix_labels
+from chaoslab.training.train import fit_lightgbm, mix_labels, train
 
 
 def test_prepare_reports_fraud_rate_dates_missing_values_and_cutoffs(run):
@@ -101,3 +103,17 @@ def test_cards_file_is_what_was_known_when_the_stream_begins(run, offline):
     pd.testing.assert_frame_equal(
         pd.DataFrame(live)[FEATURES], offline.reset_index(drop=True), check_dtype=False, rtol=1e-12
     )
+
+
+def test_the_test_block_influences_no_choice(run, tmp_path):
+    """It is there to report an honest score. Here it is rubbish, and everything else stays the same."""
+    shutil.copytree(run["root"] / "processed", tmp_path / "processed")
+    test = pd.read_parquet(tmp_path / "processed" / "test.parquet")
+    test.assign(is_fraud=1 - test["is_fraud"], amount=1.0).to_parquet(tmp_path / "processed" / "test.parquet")
+    config = yaml.safe_load(run["config"].read_text())
+    config |= {"processed_dir": str(tmp_path / "processed"), "tracking_uri": f"sqlite:///{tmp_path}/mlflow.db",
+               "artifact_dir": str(tmp_path / "artifacts")}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config))
+    again = train(tmp_path / "config.yaml")
+    assert again["test"]["pr_auc"] != run["first"]["test"]["pr_auc"]
+    assert (again["winner"], again["threshold"]) == (run["first"]["winner"], run["first"]["threshold"])

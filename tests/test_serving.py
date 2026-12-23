@@ -177,3 +177,22 @@ def test_a_website_cannot_reach_the_api_through_a_name_of_its_own(client, name, 
     """Its address can be switched to this computer while someone visits it ("DNS rebinding"). The
     browser would then let the website read the answers."""
     assert client.get("/health", headers={"Host": name}).status_code == status
+
+
+def test_a_purchase_that_is_streamed_at_the_same_moment_is_not_its_own_past(worker, database_url, redis_url, query):
+    purchase = txn(txn_id="twice", ts="2030-01-01T12:00:00", amount=900.0)
+
+    class Late(CardStore):
+        def load(self, names):
+            worker.process([Event(0, 0, json.dumps(purchase).encode())])
+            return super().load(names)
+
+    answer = client_for(Late(redis_url), database_url).post("/predict", json=purchase).json()
+    assert query("SELECT score FROM predictions") == [(answer["score"],)]
+
+
+@pytest.mark.parametrize("ts", ["2030-01-01", "1893499200", 1893499200])
+def test_a_purchase_without_a_time_of_day_is_refused(client, ts):
+    """It would count as midnight, and the hour matters."""
+    answer = client.post("/predict", json=txn(ts=ts))
+    assert answer.status_code == 422 and "a time looks like" in answer.text

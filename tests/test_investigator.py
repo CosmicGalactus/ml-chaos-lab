@@ -3,12 +3,16 @@
 import json
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
+import psycopg
 import pytest
-from conftest import as_version
-from test_recovery import BAD_TRIAL, BROKEN, DRIFT, MODEL, Platform
+from conftest import MODEL, as_version
+from test_recovery import BAD_TRIAL, BROKEN, DRIFT
 from test_rules import HEALTHY
 from test_tools import case
 
@@ -159,7 +163,13 @@ def test_a_refused_request_costs_nothing_and_a_busy_server_is_asked_again(purse,
 
 
 def test_several_programs_together_keep_the_limit(tmp_path):
-    purses = [Purse(MODEL_NAME, 0.30, tmp_path / "costs.jsonl") for _ in range(8)]
+    class Slow(Purse):  # so that they would surely get in each other's way
+        def spent(self):
+            spent = super().spent()
+            time.sleep(0.02)
+            return spent
+
+    purses = [Slow(MODEL_NAME, 0.30, tmp_path / "costs.jsonl") for _ in range(8)]
 
     def try_it(purse):
         try:
@@ -229,6 +239,61 @@ def test_the_real_library_understands_these_requests():
     assert (thoughts["type"], thoughts["signature"]) == ("thinking", "abc")  # must come back unchanged
 
 
+@pytest.fixture
+def server(monkeypatch, tmp_path):
+    """Plays the maker of the model. It knows nobody at first, and never answers a real question."""
+    class Server(BaseHTTPRequestHandler):
+        asked, knows_you = [], False
+
+        def do_GET(self):
+            body = json.dumps({"id": MODEL_NAME, "type": "model"} if Server.knows_you else {"error": {}}).encode()
+            self.send_response(200 if Server.knows_you else 401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            Server.asked.append(self.path)
+            over.wait(10)
+
+        def log_message(self, *_):
+            pass
+
+    pytest.importorskip("anthropic")
+    over, http = threading.Event(), ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    http.daemon_threads = True
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{http.server_port}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "made-up")
+    monkeypatch.setattr(module.settings, "AI_LIMIT_DOLLARS", 5.0)
+    monkeypatch.setattr(module, "Purse", lambda model, limit: Purse(model, limit, tmp_path / "costs.jsonl"))
+    yield Server
+    over.set()
+    http.shutdown()
+
+
+def test_without_a_valid_login_nothing_is_asked_and_nothing_counts_as_spent(server, tmp_path):
+    """Otherwise every open incident would count as investigated, and nobody would ever look at it again."""
+    with pytest.raises(SystemExit, match="nothing was spent"):
+        module.open_client(stand_in=False)
+    assert server.asked == [] and not (tmp_path / "costs.jsonl").exists()
+
+
+def test_a_request_is_sent_once_and_ends_in_time(server):
+    """The library would try again by itself, and nobody would have reserved the money for that."""
+    server.knows_you = True
+    client, model, purse = module.open_client(stand_in=False)
+    began = time.monotonic()
+    found = investigate(case(), client, model, purse, within=0.5)
+    assert found.answer is None and time.monotonic() - began < 5
+    assert len(server.asked) == 1 and purse.spent() == found.dollars > 0.12
+
+
+def test_the_worst_case_counts_two_characters_as_a_token(purse):
+    assert purse.reserve(100_000, 0) == pytest.approx(50_000 / 1e6 * 4.0 * 1.25)
+
+
 # ---- the check of an answer -----------------------------------------------------------------------------
 
 NUMBERS = {**HEALTHY, "drift_psi[amount, 1d]": 0.4}
@@ -274,12 +339,6 @@ def test_a_human_may_be_called_with_any_confidence():
 
 
 # ---- together with recovery ---------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def platform(database_url, database, releases):
-    releases.start(MODEL)
-    return Platform(database_url, database, releases)
 
 
 def answered(platform, client=None, name="stand-in"):
@@ -394,3 +453,47 @@ def test_an_answer_can_be_read_by_people():
     text = describe(3, Investigation(answer, "", STEPS, {}, 0.12, 14))
     for part in ("incident 3", "data_drift", "retrain", "90% sure", "$0.120", "The amounts have moved."):
         assert part in text
+
+
+def test_when_the_money_is_gone_the_incidents_wait(platform, tmp_path):
+    platform.look(**DRIFT)
+    model = Script(says(GOOD))
+    with pytest.raises(SystemExit, match="AI_LIMIT_DOLLARS"):
+        module._work(platform.url, model, "some-ai", Purse(MODEL_NAME, 0.05, tmp_path / "costs.jsonl"), watch=False)
+    assert model.requests == [] and waiting(platform.url, "some-ai") == [1]
+
+
+def test_an_answer_that_was_paid_for_waits_until_postgresql_is_back(platform, monkeypatch):
+    platform.look(**DRIFT)
+    insert, failures = module._insert, [psycopg.OperationalError("away")] * 4
+
+    def flaky(*args):
+        if failures:
+            raise failures.pop()
+        return insert(*args)
+
+    monkeypatch.setattr(module, "_insert", flaky)
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    save(platform.url, 1, "some-ai", investigate(case(), Script(looks(look()), says(GOOD)), MODEL_NAME))
+    assert platform.incidents.investigation(1)["answer"]["cause"] == "data_drift"
+
+
+def test_nobody_pays_for_an_incident_that_is_over(platform):
+    platform.look(**DRIFT)
+    platform.incidents.change(1, closed_at=platform.now)
+    assert waiting(platform.url, "some-ai") == []
+
+
+def test_the_one_that_was_there_first_stays(platform, monkeypatch):
+    """It keeps the lock between two looks, so a second one is refused at once."""
+    class Enough(Exception):
+        pass
+
+    def in_between(_):
+        with pytest.raises(SystemExit, match="Another investigator"):
+            module._work(platform.url, StandIn(), "second", None, watch=False)
+        raise Enough
+
+    monkeypatch.setattr(module.time, "sleep", in_between)
+    with pytest.raises(Enough):
+        module._work(platform.url, StandIn(), "first", None, watch=True)

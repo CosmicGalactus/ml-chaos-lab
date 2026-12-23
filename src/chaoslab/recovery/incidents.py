@@ -202,7 +202,7 @@ def decide(incidents: Incidents, number: int, action: str) -> None:
 def describe(incident: Incident) -> str:
     """One line for people."""
     what = f"{incident.alarm} {incident.subject}".strip()
-    took = f" after {_hours(incident.eased_at - incident.opened_at)}" if incident.eased_at else ""
+    took = f" after {how_long(incident.eased_at - incident.opened_at)}" if incident.eased_at else ""
     still = f", closed {incident.closed_at:%m-%d %H:%M}" if incident.closed_at else ", still open"
     notes = [incident.note] if incident.note else []
     if incident.state == "waiting for labels" and "frauds" in incident.retraining:
@@ -212,7 +212,7 @@ def describe(incident: Incident) -> str:
             f"  {incident.action or '?':16}  {incident.outcome or incident.state}{took}{still}{note}")
 
 
-def _hours(duration: timedelta) -> str:
+def how_long(duration: timedelta) -> str:
     hours = duration.total_seconds() / 3600
     return f"{hours:.0f} h" if hours < 48 else f"{hours / 24:.0f} days"
 

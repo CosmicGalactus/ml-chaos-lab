@@ -14,7 +14,6 @@ from datetime import datetime
 from typing import NamedTuple
 
 import psycopg
-import psycopg.rows
 from psycopg.types.json import Jsonb
 
 from chaoslab.serving.bundle import Bundle

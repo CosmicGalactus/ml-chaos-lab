@@ -802,6 +802,7 @@ def test_looking_where_to_resume_leaves_no_trace_in_kafka(topics, stream):
 
 def dashboard_queries():
     panels = json.loads(DASHBOARD.read_text())["panels"]
+    panels += [panel for row in panels for panel in row.get("panels", [])]  # those in folded rows
     return [target["expr"] for panel in panels for target in panel.get("targets", [])]
 
 

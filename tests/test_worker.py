@@ -14,6 +14,7 @@ from prometheus_client import REGISTRY, CollectorRegistry, generate_latest
 from chaoslab.features.card import FEATURES
 from chaoslab.serving.card_store import DifferentDataError
 from chaoslab.serving.releases import Releases
+from chaoslab.serving.scorer import BrokenModelError
 from chaoslab.serving.worker import (
     Event,
     Heartbeat,
@@ -354,3 +355,11 @@ def test_a_paused_worker_cannot_overwrite_what_its_replacement_did(worker, query
         worker.process(batch)
     replacement.process([event(2, ts="2030-01-01T12:20:00")])
     assert counts_last_hour(query) == {"n0": 0, "n1": 1, "n2": 2}
+
+
+def test_a_model_that_does_not_work_is_never_the_first_release(releases, bundle, cards, champion_file):
+    examples = {**bundle.info["examples"], "scores": [0.5] * len(bundle.info["examples"]["scores"])}
+    bundle._replace(info={**bundle.info, "examples": examples}).write(champion_file)
+    with pytest.raises(BrokenModelError):
+        install_first_release(releases, champion_file, cards)
+    assert releases.newest() is None

@@ -3,8 +3,8 @@
 from datetime import datetime, timedelta
 
 import pytest
-from conftest import as_version
-from test_recovery import BAD_TRIAL, MODEL, Platform, set_aside
+from conftest import MODEL, as_version
+from test_recovery import BAD_TRIAL, set_aside
 from test_rules import HEALTHY
 
 from chaoslab.investigator.case import Case, load
@@ -110,12 +110,6 @@ def test_facts_are_all_numbers_with_their_names():
 
 
 # ---- a case from the running platform -------------------------------------------------------------
-
-
-@pytest.fixture
-def platform(database_url, database, releases):
-    releases.start(MODEL)
-    return Platform(database_url, database, releases)
 
 
 def test_a_case_ends_at_the_moment_of_the_alarm(platform):

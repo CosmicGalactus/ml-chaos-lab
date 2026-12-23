@@ -19,7 +19,9 @@ jobs:
       - run: docker compose up -d --wait redis postgres redpanda
       - run: pytest
       - name: The investigator works on all stored incidents (with a stand-in, so nothing is sent or paid)
-        run: python -m chaoslab.investigator.compare run --stand-in
+        run: |
+          python -m chaoslab.investigator.compare run --stand-in | tee table.txt
+          grep -E '^simple rules +18 of 18 +18 of 18' table.txt
       - name: The retraining also works as a Prefect flow
         run: |
           python -m venv .venv-prefect
@@ -46,6 +48,15 @@ jobs:
       - run: docker compose up --build -d --wait
         env: {DATASET: sample, REPLAY_SPEED: 7200}
       - run: curl -fsS http://localhost:8000/health
+      - name: The control room draws the state of the platform in a real browser
+        run: |
+          for _ in $(seq 10); do
+            google-chrome --headless=new --virtual-time-budget=5000 --dump-dom http://localhost:8000/ 2>/dev/null > page.html || true
+            grep -E '<h1 id="headline">(All is well|Purchases|The new version|Too many frauds)' page.html && exit 0
+            sleep 3
+          done
+          grep '<h1' page.html
+          exit 1
       - name: An injected fault hits every purchase that it should
         run: |
           sed 's/^start_day: .*/start_day: 5/; s/^duration_days: .*/duration_days: 1/' experiments/faults/broken_schema.yaml > one_day.yaml

@@ -101,6 +101,7 @@ class Retraining:
             # It has only won against a champion that does not run any more. Without a version, it is trained
             # and judged anew.
             return self._note(incident, "judging again")
+        facts.setdefault("since", self.incidents.clock().isoformat())  # someone may have started the trial by hand
         try:
             if version not in (before.champion, before.canary):
                 bundle = build(self._config, version)
@@ -186,6 +187,7 @@ def record(config: dict, incident: Incident, model, judged: pd.DataFrame, verdic
     days = (judged["ts"].max() - judged["ts"].min()) / pd.Timedelta("1D")
     threshold = threshold_for(scores[fraud == 0], int(days * config["alerts_per_day"] / 2))
     result = evaluate(fraud, scores, scores >= threshold, judged["ts"])
+    result["alerts_per_day"] = float((scores >= threshold).sum() / days)  # so few days are no whole calendar days
 
     name = f"fraud-{config['name']}"
     mlflow.set_tracking_uri(config["tracking_uri"])

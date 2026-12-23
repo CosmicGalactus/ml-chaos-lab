@@ -70,16 +70,28 @@ def diagnose(numbers: dict, alarm: str, subject: str) -> Diagnosis:
     return Diagnosis(*MEANING[alarm], judge(numbers)[alarm, subject])
 
 
+def broken_and_all(numbers: dict) -> tuple[float, float] | None:
+    """Of the last purchases, how many could no model score? None if nobody knows."""
+    counts = [numbers.get(f"processed_recently[{who}]") for who in ("nobody", "simple rules", "a model")]
+    return None if None in counts or not sum(counts) else (sum(counts[:2]), sum(counts))
+
+
+def least_agreement(numbers: dict) -> float:
+    """How much two versions must agree. That depends on how many purchases they have flagged."""
+    flagged = sum(value for name, value in numbers.items() if name.startswith("trial_alerts["))
+    return next((limit for count, limit in AGREEMENT.items() if flagged >= count), 0)
+
+
 def _broken(numbers: dict) -> list[Evidence] | None:
-    names = [f"processed_recently[{who}]" for who in ("nobody", "simple rules", "a model")]
-    counts = [numbers.get(name) for name in names]
-    if None in counts or not sum(counts):
+    counts = broken_and_all(numbers)
+    if counts is None:
         return None
-    broken = sum(counts[:2])
-    if broken < MIN_BROKEN or broken < BROKEN_SHARE * sum(counts):
+    broken, every = counts
+    if broken < MIN_BROKEN or broken < BROKEN_SHARE * every:
         return []
     limit = f"together below {MIN_BROKEN}, or below {BROKEN_SHARE:.0%} of all"
-    return [Evidence(name, count, limit) for name, count in zip(names[:2], counts[:2], strict=True)]
+    names = [f"processed_recently[{who}]" for who in ("nobody", "simple rules")]
+    return [Evidence(name, numbers[name], limit) for name in names]
 
 
 def _trial(numbers: dict, champion: str, canary: str) -> list[Evidence] | None:
@@ -91,8 +103,7 @@ def _trial(numbers: dict, champion: str, canary: str) -> list[Evidence] | None:
     # count for one that has already beaten the champion on newer labels.
     gated = bool(numbers.get("trial_gated"))
     if agreement is not None and not gated:
-        flagged = sum(value for name, value in numbers.items() if name.startswith("trial_alerts["))
-        limit = next((limit for count, limit in AGREEMENT.items() if flagged >= count), 0)
+        limit = least_agreement(numbers)
         if agreement < limit:
             evidence.append(Evidence("trial_agreement", agreement, f"at least {limit:.2f}"))
     old = numbers.get(f"trial_pr_auc[champion, {champion}]")

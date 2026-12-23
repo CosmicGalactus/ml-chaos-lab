@@ -76,7 +76,7 @@ def test_the_settings_behind_kill_9_loses_nothing_are_there():
     redpanda = yaml.safe_load((ROOT / "compose.yaml").read_text())["configs"]["redpanda"]["content"]
     assert yaml.safe_load(redpanda) == {
         "write_caching_default": "false", "enable_transactions": False, "storage_min_free_bytes": 2**30,
-        "enable_metrics_reporter": False,
+        "enable_metrics_reporter": False, "group_initial_rebalance_delay": 0,
     }
     assert "--unsafe-bypass-fsync=false" in COMPOSE["redpanda"]["command"]
     assert COMPOSE["redis"]["command"] == ["redis-server", "--appendonly", "yes"]
@@ -223,3 +223,17 @@ def test_a_cluster_whose_prometheus_is_still_open_is_refused(start_cluster, tmp_
 def test_if_the_cluster_cannot_be_created_it_says_how_to_go_on(start_cluster):
     code, says, _ = start_cluster("", k3d='[ "$2" != start ] || exit 1')
     assert code == 1 and "DATASET=real REPLAY_SPEED=1440 docker compose up -d" in says
+
+
+def test_the_lines_that_keep_a_promise_are_still_there():
+    """Everything seems to work without them, too."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    assert "USER app" in dockerfile.split("COPY src src")[1]
+    assert "GF_AUTH_ANONYMOUS_ORG_ROLE" not in COMPOSE["grafana"]["environment"]  # then visitors may only look
+    for name in ("worker", "monitor", "recovery"):
+        assert "livenessProbe" in PROGRAMS[name]["containers"][0]  # a program that hangs is restarted
+    assert "crashLoopBackOff" in (ROOT / "deploy/k3d.yaml").read_text()  # and at once
+
+
+def test_the_dashboard_has_one_time_zone():
+    assert '"browser"' not in (ROOT / "deploy/grafana/dashboards/chaoslab.json").read_text()

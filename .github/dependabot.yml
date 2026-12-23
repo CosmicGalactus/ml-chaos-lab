@@ -15,6 +15,8 @@ updates:
     directory: /
     schedule: {interval: weekly}
     groups: {services: {patterns: ["*"]}}
+    # A new major version cannot read the data of the old one. CI would not notice, because it starts empty.
+    ignore: [{dependency-name: postgres, update-types: ["version-update:semver-major"]}]
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: weekly}

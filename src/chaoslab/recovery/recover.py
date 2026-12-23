@@ -158,7 +158,7 @@ class Recovery:
         if training.get("state") == "refused":
             if training.get("passed"):  # it was better, but it did not work
                 return self._call_a_human(incident, now, training["reason"])
-            alerts = _alerts(now.numbers, now.numbers["champion"])
+            alerts = alerts_vs_usual(now.numbers, now.numbers["champion"])
             if alerts and alerts > STILL_NORMAL:
                 why = f"a new model was no better, but there are {alerts:.1f} times as many alerts as usual"
                 return self._call_a_human(incident, now, why)
@@ -191,10 +191,10 @@ class Recovery:
             first, answered, unanswered = self.incidents.answered_by_rules(incident.acted_at)
             if answered > 9 * unanswered:
                 return self.incidents.change(incident.id, outcome="bridged", eased_at=first)
-            if unanswered and late >= HELPS_WITHIN:
-                return self._call_a_human(incident, now, "too little is left of these purchases for the rules")
-            if late >= HELPS_WITHIN and _evidence(incident, now.numbers):
-                return self._call_a_human(incident, now, "there was nothing for the simple rules to answer")
+            if late >= HELPS_WITHIN and _evidence(incident, now.numbers):  # otherwise it was over by itself
+                return self._call_a_human(
+                    incident, now, "too little is left of these purchases for the rules" if unanswered
+                    else "there was nothing for the simple rules to answer")
         if incident.action == "retrain":
             return self._check_new_model(incident, now, late)
         return incident
@@ -202,7 +202,7 @@ class Recovery:
     def _check_again(self, incident: Incident, now: Round) -> Incident:
         """These two leave the cause as it is, so it can still get worse."""
         if incident.outcome == "nothing to do":
-            alerts = _alerts(now.numbers, now.numbers["champion"])
+            alerts = alerts_vs_usual(now.numbers, now.numbers["champion"])
             if alerts and alerts > FLOOD:  # for days on end, healthy ones reach three times
                 return self._call_a_human(incident, now, f"there are {alerts:.1f} times as many alerts as usual by now")
         elif now.at - incident.eased_at >= HELPS_WITHIN:
@@ -215,7 +215,7 @@ class Recovery:
         version = incident.retraining.get("version")
         if self.releases.newest().champion != version:
             return self._call_a_human(incident, now, f"the new version {version} does not run any more")
-        alerts = _alerts(now.numbers, version) if late >= DAY else None  # after a whole day of its own
+        alerts = alerts_vs_usual(now.numbers, version) if late >= DAY else None  # after a whole day of its own
         if alerts and alerts > FLOOD:
             why = f"version {version} raised {alerts:.1f} times as many alerts as expected"
             try:
@@ -283,7 +283,7 @@ def _evidence(incident: Incident, numbers: dict) -> list | None:
     return judge(numbers).get((incident.alarm, incident.subject))
 
 
-def _alerts(numbers: dict, version: str) -> float | None:
+def alerts_vs_usual(numbers: dict, version: str) -> float | None:
     """How many times as many as expected. None if nobody knows."""
     share, expected = (numbers.get(f"{name}[{version}]") for name in ("alert_share", "expected_alert_share"))
     return share / expected if share is not None and expected else None

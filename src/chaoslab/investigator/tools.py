@@ -94,8 +94,8 @@ class SearchLogs(_Arguments):
 
     def run(self, case: Case) -> dict:
         found = {}
-        for entry in case.set_aside:
-            if entry["at"] >= case.at - timedelta(hours=self.hours) and self.query.lower() in entry["message"].lower():
+        for entry in case.set_aside:  # counted by the hour, and the first one counts if any part of it does
+            if entry["at"] > case.at - timedelta(hours=self.hours + 1) and self.query.lower() in entry["message"].lower():
                 known = found.setdefault(entry["message"], {"message": entry["message"], "count": 0, "first": _time(entry["at"])})
                 known["count"] += entry["count"]
                 known["last"] = _time(entry["at"])

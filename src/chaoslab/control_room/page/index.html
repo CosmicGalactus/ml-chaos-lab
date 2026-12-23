@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ML Chaos Lab</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="page.js"></script>
+</head>
+<body data-state="unknown">
+
+<!-- The platform as a ring. It breaks when something goes wrong, and style.css says which parts show when. -->
+<svg class="shapes" aria-hidden="true">
+  <symbol id="ring" viewBox="0 0 100 100">
+    <path d="M87.4 43.4A38 38 0 1 1 56.6 12.600"/>
+    <path class="piece" d="M59.2 13.100A38 38 0 0 1 86.900 40.800"/>
+    <path class="tick" d="M34 52l11 11 22-25"/>
+    <circle class="pupil" cx="50" cy="50" r="5"/>
+    <path class="person" d="M50 45a8 8 0 1 0 0-16 8 8 0 0 0 0 16M34 68c1-10 7-14 16-14s15 4 16 14"/>
+  </symbol>
+</svg>
+
+<header>
+  <div class="wide bar">
+    <strong>ML Chaos Lab</strong>
+    <nav aria-label="Other pages">
+      <a href="http://localhost:3000">All graphs</a>
+      <a href="docs">API</a>
+    </nav>
+    <p class="clock"><time id="clock"></time><span id="speed"></span></p>
+  </div>
+  <div class="wide state">
+    <svg class="ring" aria-hidden="true"><use href="#ring"/></svg>
+    <div>
+      <h1 id="headline" aria-live="polite">One moment</h1>
+      <p id="text">Asking the platform how it is doing.</p>
+    </div>
+    <div id="your-turn"></div>
+    <ol class="steps" id="steps"></ol>
+  </div>
+</header>
+
+<main class="wide">
+  <noscript><p>This page needs JavaScript.</p></noscript>
+
+  <section aria-labelledby="signs-title">
+    <div class="title">
+      <h2 id="signs-title">How it is doing</h2>
+      <p>The green area is what is allowed. A number marks an incident, in all graphs at once.</p>
+      <fieldset>
+        <legend>Time shown</legend>
+        <label><input type="radio" name="span" value="all" checked>Everything</label>
+        <label><input type="radio" name="span" value="14">Last 14 days</label>
+      </fieldset>
+    </div>
+    <div class="signs">
+      <div class="axis"><p id="moment-text"></p><div id="marks"></div></div>
+      <div id="signs"></div>
+      <div class="axis"><p>Drag to look back</p><div id="days"></div></div>
+      <div class="over" id="over"><div id="line" hidden></div></div>
+      <input type="range" id="moment" step="any" aria-label="Look back in time">
+    </div>
+    <details id="table"><summary>The numbers as a table</summary><div class="scroll"></div></details>
+  </section>
+
+  <section aria-labelledby="incidents-title">
+    <div class="title"><h2 id="incidents-title">What went wrong</h2></div>
+    <div id="incidents"></div>
+  </section>
+
+  <div class="two">
+    <section aria-labelledby="releases-title">
+      <div class="title"><h2 id="releases-title">Which model answers</h2></div>
+      <ol class="log" id="releases"></ol>
+    </section>
+
+    <section aria-labelledby="break-title">
+      <div class="title"><h2 id="break-title">Break it yourself</h2></div>
+      <p>Type one of these in the folder of the project. This page has no button for it, because nothing here can
+        change the platform.</p>
+      <div id="faults"></div>
+    </section>
+  </div>
+</main>
+
+<footer class="wide"><p>All purchases, cards and people are simulated.</p></footer>
+</body>
+</html>

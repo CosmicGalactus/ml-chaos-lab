@@ -178,13 +178,14 @@ def _read(response) -> tuple[Answer | None, str]:
 
 def save(url: str, incident: int, name: str, found: Investigation) -> None:
     """It has been paid for, so it must not be lost, and nobody may pay for it twice."""
-    try:
-        _insert(url, incident, name, found)
-    except psycopg.DataError:
-        _insert(url, incident, name, found._replace(answer=None, problem="the answer cannot be stored", steps=[]))
-    except psycopg.OperationalError:  # PostgreSQL restarts
-        time.sleep(5)
-        _insert(url, incident, name, found)
+    while True:
+        try:
+            return _insert(url, incident, name, found)
+        except psycopg.DataError:
+            found = found._replace(answer=None, problem="the answer cannot be stored", steps=[])
+        except psycopg.OperationalError as error:
+            print(f"The answer about incident {incident} waits until PostgreSQL is back: {error}", flush=True)
+            time.sleep(5)
 
 
 def _insert(url: str, incident: int, name: str, found: Investigation) -> None:
@@ -198,14 +199,13 @@ def _insert(url: str, incident: int, name: str, found: Investigation) -> None:
 
 
 @contextmanager
-def only_one(url: str) -> Iterator[None]:
-    """Two of them would both pay for the same incident. Also creates the tables if nobody has yet."""
-    Incidents(url).close()
+def only_one(url: str) -> Iterator[psycopg.Connection]:
+    """Two of them would both pay for the same incident. PostgreSQL ends the lock if this connection is lost."""
     with connect(url, RELEASE_LIMIT) as connection:
         connection.autocommit = True
         if not connection.execute("SELECT pg_try_advisory_lock(3)").fetchone()[0]:
             sys.exit("Another investigator is running already")
-        yield
+        yield connection
 
 
 def waiting(url: str, name: str) -> list[int]:
@@ -238,7 +238,13 @@ def open_client(stand_in: bool):
     purse = Purse(settings.AI_MODEL, settings.AI_LIMIT_DOLLARS)
     print(f"${purse.spent():.2f} of ${purse.limit:.2f} spent so far", flush=True)
     # It must not try again by itself, because every try has to fit into the limit.
-    return anthropic.Anthropic(max_retries=0), settings.AI_MODEL, purse
+    client = anthropic.Anthropic(max_retries=0)
+    try:
+        client.models.retrieve(settings.AI_MODEL, timeout=20)  # costs nothing
+    except Exception as error:  # noqa: BLE001 - without a login, it is not even an error of the library
+        # Otherwise every open incident would count as investigated, although nobody was asked.
+        sys.exit(f"The model cannot be reached, so nothing was asked and nothing was spent. {type(error).__name__}: {error}")
+    return client, settings.AI_MODEL, purse
 
 
 def main() -> None:
@@ -248,8 +254,8 @@ def main() -> None:
     args = parser.parse_args()
     client, name, purse = open_client(args.stand_in)
     try:
-        with only_one(settings.DATABASE_URL):
-            _work(settings.DATABASE_URL, client, name, purse, args.watch)
+        Incidents(settings.DATABASE_URL).close()  # creates the tables if nobody has yet
+        _work(settings.DATABASE_URL, client, name, purse, args.watch)
     except psycopg.OperationalError as error:
         sys.exit(f"PostgreSQL is not reachable: {error}")
 
@@ -258,16 +264,24 @@ def _work(url: str, client, name: str, purse: Purse | None, watch: bool) -> None
     said = ""
     while True:
         try:
-            for incident in waiting(url, name):
-                found = investigate(load(url, incident), client, name, purse)
-                save(url, incident, name, found)
-                print(describe(incident, found), flush=True)
-            says = ""
+            with only_one(url) as lock:
+                while True:
+                    for incident in waiting(url, name):
+                        lock.execute("SELECT 1")  # fails if the lock was lost, before anything is paid
+                        found = investigate(load(url, incident), client, name, purse)
+                        if found.out_of_money and not found.steps:
+                            sys.exit(f"incident {incident} was not investigated: {found.problem}")  # it can wait
+                        save(url, incident, name, found)
+                        print(describe(incident, found), flush=True)
+                    if not watch:
+                        return
+                    said = ""
+                    time.sleep(LOOK_EVERY)
         except psycopg.Error as error:
             says = f"Trying again: {error}"
-        if says and says != said:
-            print(says, flush=True)
-        said = says
+            if says != said:
+                print(says, flush=True)
+            said = says
         if not watch:
             return
         time.sleep(LOOK_EVERY)
