@@ -22,10 +22,12 @@ from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime
 # 0.98): each step does visibly more harm than the one before.
 SHUFFLED_LABELS = {"low": 0.90, "medium": 0.97, "high": 1.0}  # PR-AUC about 0.83, 0.68, below 0.1
 # What the training computed otherwise than the live platform: the clock of another time zone, in hours, or
-# another unit for amounts. In their own tests, all of them look perfect. Live PR-AUC: 0.90, 0.81, 0.51 for the
-# hours, and 0.91, 0.43, 0.34 for the amounts.
+# another unit for amounts. In their own tests, all of them look perfect.
+# shortcut: one mistake for each of the seeds 1 to 5, and seed 6 is seed 1 again. Add more if more seeds are needed.
 MISCALCULATED = {
-    "low": (("hour", 3), ("amount", 1.3)), "medium": (("hour", 6), ("amount", 2)), "high": (("hour", 12), ("amount", 100)),
+    "low": (("amount", 1.3), ("hour", 3), ("amount", 0.75), ("hour", -3), ("amount", 1.4)),
+    "medium": (("amount", 2), ("hour", 6), ("amount", 0.5), ("hour", -6), ("amount", 1.7)),
+    "high": (("amount", 100), ("hour", 12), ("amount", 0.01), ("hour", -10), ("amount", 1000)),
 }
 BROKEN_SHARE = {"low": 0.05, "medium": 0.25, "high": 1.0}  # of all purchases
 DRIFT = {"low": (1.25, 0.1), "medium": (1.5, 0.2), "high": (2.0, 0.3)}  # PR-AUC 0.83, 0.61, 0.37

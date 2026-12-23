@@ -16,6 +16,7 @@ from chaoslab.recovery.policy import AUTOMATIC
 from chaoslab.recovery.recover import FLOOD, alerts_vs_usual
 from chaoslab.recovery.rules import (
     BROKEN_SHARE,
+    GAP,
     MEANING,
     MISSED,
     MOVED,
@@ -100,7 +101,13 @@ def _agreed(numbers: dict) -> tuple[float | None, float | None]:
     return agreement, least_agreement(numbers) if judged else None
 
 
+def _learned(numbers: dict) -> tuple[float | None, float | None]:
+    gaps = [gap for name, gap in numbers.items() if name.startswith("trial_input_gap[")]
+    return (max(gaps), GAP) if gaps else (None, None)
+
+
 ON_TRIAL = "Agreement of the versions"
+LEARNED = "What the versions have learned"
 SIGNS = [
     Sign("Frauds caught", "Of all frauds, how many raised an alert. That is only known a week later.",
          "share", "high", (0.5, 1), _caught),
@@ -111,6 +118,8 @@ SIGNS = [
     Sign("Change in the purchases", "How far amounts, shops and distances are from what the model learned.",
          "number", "low", (0, 0.1), _moved),
     Sign(ON_TRIAL, "While a new one is on trial: of all alerts, how many do both raise?", "share", "high", (0, 1), _agreed),
+    Sign(LEARNED, "How differently the new one and the champion know amounts, shops, ages, distances and hours.",
+         "number", "low", (0, 0.05), _learned),
 ]
 
 
@@ -295,7 +304,7 @@ def _signs(rounds: list[dict]) -> list[dict]:
     signs = []
     for sign in SIGNS:
         seen = [sign.look(entry["numbers"]) for entry in rounds]
-        if sign.name == ON_TRIAL and all(value is None for value, _ in seen):
+        if sign.name in (ON_TRIAL, LEARNED) and all(value is None for value, _ in seen):
             continue
         values, limits = zip(*seen, strict=True) if seen else ((), ())
         signs.append({"name": sign.name, "about": sign.about, "unit": sign.unit, "good": sign.good,

@@ -18,7 +18,7 @@ import psycopg
 from confluent_kafka import KafkaException
 
 from chaoslab import settings
-from chaoslab.chaos.faults import stream_id
+from chaoslab.chaos.faults import IN_A_MODEL, stream_id
 from chaoslab.chaos.inject import LOG, parse
 from chaoslab.recovery.incidents import Incident, Incidents
 
@@ -119,7 +119,8 @@ def _belongs(incident: Incident, fault: dict) -> bool:
 
 
 def _earliest(fault: dict) -> datetime:
-    return fault["start"] - fault["speed"] * READS_THE_CLOCK_BEFORE
+    """Only a release can be noticed too early. Changed purchases carry their own time."""
+    return fault["start"] - fault["speed"] * READS_THE_CLOCK_BEFORE * (fault["fault"]["type"] in IN_A_MODEL)
 
 
 def _hours(duration: timedelta) -> float:

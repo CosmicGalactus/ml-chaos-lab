@@ -165,6 +165,11 @@ class Chaos:
         if outcome["event"] == "missed":
             raise InjectionError("Nobody was there to release the bad model, so it never ran")
         if active.fault.type in IN_A_MODEL:
+            if not outcome["scored"] and any(  # its own releases have no reason
+                release.action == "rollback" and release.version == self._version(active) and release.reason
+                for release in self._releases.history()
+            ):
+                return "It is over. The platform took the bad model back before it scored a single purchase."
             if not outcome["scored"]:
                 raise InjectionError("It is over, but the bad model scored nothing. Does the worker run?")
             return f"It is over. The bad model scored {outcome['scored']} purchases."
@@ -318,7 +323,7 @@ class Chaos:
         from chaoslab.training.train import fault_version
 
         if fault.type == "feature_skew":
-            return fault_version(self._config, seed=fault.seed, mistake=MISCALCULATED[fault.severity][fault.seed % 2])
+            return fault_version(self._config, seed=fault.seed, mistake=MISCALCULATED[fault.severity][(fault.seed - 1) % 5])
         return fault_version(self._config, SHUFFLED_LABELS[fault.severity], fault.seed)
 
     def _fault_versions(self) -> set[str]:

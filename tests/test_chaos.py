@@ -19,7 +19,7 @@ from test_stream import FAST, SERVERS, work
 from test_worker import event as make_event
 
 from chaoslab.chaos import verify
-from chaoslab.chaos.faults import Active, Fault, FaultFile, load_fault, stream_id
+from chaoslab.chaos.faults import MISCALCULATED, Active, Fault, FaultFile, load_fault, stream_id
 from chaoslab.chaos.inject import NOTICE, Chaos, InjectionError
 from chaoslab.monitoring.clock import Moment
 from chaoslab.replay.transactions import replay
@@ -808,3 +808,22 @@ def test_a_model_with_a_mistake_in_its_training_takes_the_way_of_any_release(cha
     tick(topics, now.end)
     assert chaos.advance(now) and releases.newest().canary is None
     assert "feature_skew" not in str(releases.history()) + str(releases.info(releases.history()[1].canary))  # nothing gives it away
+
+
+def test_the_five_seeds_give_five_different_mistakes():
+    """Otherwise seeds that nobody has seen would only repeat known ones."""
+    for mistakes in MISCALCULATED.values():
+        assert len({(name, by % 24 if name == "hour" else by) for name, by in mistakes}) == 5
+    known = [MISCALCULATED[severity][seed] for severity in ("low", "medium", "high") for seed in (0, 1)]
+    assert known == [("amount", 1.3), ("hour", 3), ("amount", 2), ("hour", 6), ("amount", 100), ("hour", 12)]  # in the docs
+
+
+def test_a_rescue_before_the_first_purchase_is_no_failed_experiment(chaos, topics, releases, first):
+    tick(topics, first)
+    now = chaos.plan(fault("feature_skew", "high"))
+    tick(topics, now.start)
+    chaos.advance(now)
+    releases.rollback(releases.newest().canary, "incident 1")
+    tick(topics, now.end)
+    chaos.advance(now)
+    assert "took the bad model back" in chaos.result(now)
