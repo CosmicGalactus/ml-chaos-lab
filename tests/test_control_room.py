@@ -33,7 +33,7 @@ def test_there_are_words_for_everything_that_can_happen():
     outcomes = re.search(r"outcome\s+text CHECK \(outcome IN\s+\(([^)]+)\)", SCHEMA)[1]
     assert set(story.RESULTS) == set(re.findall(r"'([^']+)'", outcomes))
     assert set(story.ALARMS) == set(MEANING)
-    assert set(story.CAUSES) == {cause for cause, _ in MEANING.values()}
+    assert set(story.CAUSES) == {*AUTOMATIC, "unknown"}
     assert {*story.ACTIONS, "retrain"} == {*AUTOMATIC.values(), CALL_A_HUMAN}
     assert set(story.RELEASES) == {"start", "canary", "promote", "rollback"}
 

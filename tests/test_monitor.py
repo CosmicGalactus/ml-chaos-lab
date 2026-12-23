@@ -32,6 +32,7 @@ from chaoslab.monitoring.monitor import (
 )
 from chaoslab.monitoring.monitor import step as monitor_step
 from chaoslab.recovery.recover import Overview
+from chaoslab.recovery.rules import GAP, MOVED
 from chaoslab.replay.transactions import replay
 from chaoslab.serving.bundle import Bundle
 from chaoslab.serving.database import Database, Prediction, Rejection
@@ -455,6 +456,24 @@ def test_the_same_model_agrees_completely_and_few_alerts_give_no_number(database
     assert published("trial_agreement") is None
     fill_trial(database, 400, NOW - 3 * DAY, NOW, trial, labelled=False, start=60_000)
     assert published("trial_agreement") == 1
+
+
+@pytest.mark.parametrize("amount_factor", [1, 3])
+def test_an_input_that_only_the_new_version_finds_strange(database, published, started, releases, model, amount_factor):
+    """It has learned amounts in another unit. A drift, which is strange to both, does not hide that."""
+    skewed = {**model.reference["columns"]["amount"]}
+    skewed["edges"] = [100 * edge for edge in skewed["edges"]]
+    reference = {**model.reference, "columns": {**model.reference["columns"], "amount": skewed}}
+    trial = releases.canary(model._replace(info={**model.info, "version": "2", "run_id": "b"}, reference=reference), 0.25)
+    fill(database, 3_000, NOW - DAY, NOW, labelled=False, amount_factor=amount_factor)
+    assert trial.canary == "2" and published("trial_input_gap", feature="amount") > GAP
+    assert {published("trial_input_gap", feature=name) for name in ("age", "category", "hour")} == {0}
+
+
+def test_a_healthy_version_finds_nothing_strange_that_the_champion_knows(database, published, trial):
+    fill(database, 3_000, NOW - DAY, NOW, labelled=False, amount_factor=3)
+    assert drift_of(published, "amount") > MOVED
+    assert published("trial_input_gap", feature="amount") == 0
 
 
 def test_failures_of_the_new_version_are_counted_and_not_compared(database, published, trial):

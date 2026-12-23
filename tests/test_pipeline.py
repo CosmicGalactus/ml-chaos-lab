@@ -13,7 +13,8 @@ import pytest
 import yaml
 
 from chaoslab.features.card import FEATURES, CardHistory
-from chaoslab.training.train import fit_lightgbm, mix_labels, train
+from chaoslab.serving.export import build
+from chaoslab.training.train import fault_version, fit_lightgbm, miscalculate, mix_labels, train
 
 
 def test_prepare_reports_fraud_rate_dates_missing_values_and_cutoffs(run):
@@ -80,6 +81,26 @@ def test_shuffled_labels_make_a_useless_model_that_can_be_recognised(lab):
     champion = client.get_run(client.get_model_version("fraud-unit", "1").run_id).data
     assert run_data.metrics["test_pr_auc"] < 0.1
     assert champion.metrics["test_pr_auc"] > 0.5
+
+
+def test_a_mistake_in_the_training_shows_nowhere_in_its_own_test(lab, bundle):
+    """That is what makes it dangerous. Only what the version takes for normal gives it away."""
+    version = fault_version(lab, mistake=("amount", 100))
+    assert fault_version(lab, mistake=("amount", 100)) == version != fault_version(lab, mistake=("hour", 12))
+    skewed = build(lab, version)
+    assert skewed.info["test_pr_auc"] == pytest.approx(bundle.info["test_pr_auc"], abs=0.05)
+    normal, strange = (b.reference["columns"] for b in (bundle, skewed))
+    assert strange["amount"]["edges"] == pytest.approx([100 * edge for edge in normal["amount"]["edges"]])
+    assert strange["age"] == normal["age"]
+    facts = mlflow.MlflowClient(lab["tracking_uri"]).get_registered_model("fraud-unit").aliases
+    assert version not in map(str, facts.values())  # nobody should try it by accident
+
+
+def test_a_mistake_changes_one_input_and_nothing_else():
+    purchases = pd.DataFrame({"hour": [0, 13, 23], "amount": [1.0, 2.0, 3.0]})
+    assert miscalculate(purchases, "hour", 3)["hour"].tolist() == [3, 16, 2]
+    wrong = miscalculate(purchases, "amount", 100)
+    assert wrong["amount"].tolist() == [100, 200, 300] and wrong["hour"].tolist() == [0, 13, 23]
 
 
 def test_no_lightgbm_leaf_rests_on_almost_no_evidence(run):

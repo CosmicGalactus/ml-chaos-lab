@@ -223,6 +223,8 @@ def _measure(database, release, now, silent) -> list[Metric]:
             trial[-1], running=release.canary is not None,
             gated="gate" in database.facts(trial[-1].canary)[0],
         )
+        if release.canary and _is_whole(last_day, 1):
+            metrics.append(_input_gap(last_day, reference, database.facts(release.canary)[1]))
     return metrics
 
 
@@ -308,6 +310,18 @@ def _trial(
                {(role, version): result["pr_auc"] for (role, version), result in results.items() if result},
                "role", "model_version"),
     ]
+
+
+def _input_gap(last_day: pd.DataFrame, champion: dict, canary: dict) -> Metric:
+    """Does the version on trial know the inputs that it gets here? If its training computed one of them
+    otherwise, they look strange to it, but not to the champion. On its own, the hour differs from day to day
+    by more than that. Compared with the champion on the same purchases, this cancels out."""
+    weighted, moved = [name for name in DRIFT_INPUTS[1] if name in canary["columns"]], []
+    for reference in (canary, champion):
+        weights = hour_weights(champion, last_day["event_time"])
+        moved.append(drift(reference, last_day[weighted], weights) | drift(reference, last_day[["hour"]]))
+    return _gauge("trial_input_gap", "How much stranger an input is to the version on trial than to the champion (PSI)",
+                  {(name,): moved[0][name] - moved[1][name] for name in moved[0]}, "feature")
 
 
 def _drift(recent: pd.DataFrame, champion: str, reference: dict) -> Metric:

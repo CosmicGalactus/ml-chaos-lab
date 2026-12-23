@@ -25,7 +25,15 @@ import pyarrow.parquet as pq
 from confluent_kafka import KafkaException
 
 from chaoslab import settings
-from chaoslab.chaos.faults import SHUFFLED_LABELS, Active, Fault, load_fault, stream_id
+from chaoslab.chaos.faults import (
+    IN_A_MODEL,
+    MISCALCULATED,
+    SHUFFLED_LABELS,
+    Active,
+    Fault,
+    load_fault,
+    stream_id,
+)
 from chaoslab.chaos.verify import count_arrived, planned_changes
 from chaoslab.config import load_config
 from chaoslab.monitoring.clock import Moment, SimulatedClock
@@ -68,7 +76,7 @@ class Chaos:
         self._check_free(fault)
         self._bundle = None  # of an earlier fault
         # Everything slow comes before the look at the clock. Otherwise the start would be in the past.
-        version = self._bad_version(fault) if fault.type == "bad_model" else None
+        version = self._bad_version(fault) if fault.type in IN_A_MODEL else None
         first, last = self._first_and_last_purchase()
         speed = self._speed()
         with self._alone():
@@ -101,7 +109,7 @@ class Chaos:
         if active is None or active.id != planned.id:
             self._check_stream()
             return True  # someone else has ended it
-        if active.fault.type == "bad_model" and not self._bundle:
+        if active.fault.type in IN_A_MODEL and not self._bundle:
             # Seconds of work, which are hours of simulated time. So it is done before the start.
             self._bundle = self._build(self._version(active))
         moment = self._clock.look()
@@ -131,7 +139,7 @@ class Chaos:
         bad = {self._version(active)} if active else self._fault_versions()
         if active is None and not bad & self._running():
             raise InjectionError("There is no fault")
-        speed = self._speed() if active and active.fault.type != "bad_model" else 0
+        speed = self._speed() if active and active.fault.type not in IN_A_MODEL else 0
         with self._alone():
             if self.current() != active:
                 return  # someone else has ended it, and may have planned the next one
@@ -156,7 +164,7 @@ class Chaos:
             return "It was stopped."
         if outcome["event"] == "missed":
             raise InjectionError("Nobody was there to release the bad model, so it never ran")
-        if active.fault.type == "bad_model":
+        if active.fault.type in IN_A_MODEL:
             if not outcome["scored"]:
                 raise InjectionError("It is over, but the bad model scored nothing. Does the worker run?")
             return f"It is over. The bad model scored {outcome['scored']} purchases."
@@ -170,14 +178,14 @@ class Chaos:
         with self._alone():
             if self.current() != active or self._has(active, "began"):
                 return  # someone else was quicker
-            if active.fault.type == "bad_model" and not self._ran(active):
+            if active.fault.type in IN_A_MODEL and not self._ran(active):
                 self._releases.canary(self._bundle, CANARY_SHARE, by_name=True)
             self._note_start(active, now)
-        if active.fault.type == "bad_model":
+        if active.fault.type in IN_A_MODEL:
             self._follow()
 
     def _finish(self, active: Active, now: datetime) -> None:
-        numbers = {} if active.fault.type == "bad_model" else self._count(active)
+        numbers = {} if active.fault.type in IN_A_MODEL else self._count(active)
         with self._alone():
             if self.current() != active:
                 return  # someone has typed --stop in this very moment
@@ -191,7 +199,7 @@ class Chaos:
 
     def _note_start(self, active: Active, now: datetime) -> None:
         """Write down that it began, maybe later than it did: this program may have been closed."""
-        acts = self._ran(active) if active.fault.type == "bad_model" else now >= active.start
+        acts = self._ran(active) if active.fault.type in IN_A_MODEL else now >= active.start
         if acts and not self._has(active, "began"):
             self._write("began", active, now=now, version=self._version(active))
 
@@ -203,7 +211,7 @@ class Chaos:
         return any(r.action == "canary" and r.version == planned["version"] for r in later)
 
     def _scored(self, active: Active) -> dict[str, int]:
-        if active.fault.type != "bad_model":
+        if active.fault.type not in IN_A_MODEL:
             return {}
         return {"scored": self._releases.scored_by(self._version(active)) if self._ran(active) else 0}
 
@@ -232,7 +240,7 @@ class Chaos:
             raise InjectionError(f"There already is a fault, until {active.end}. To finish it: {how}")
         if self._fault_versions() & self._running():
             raise InjectionError("The bad model of an earlier fault still runs. To remove it: --stop")
-        if fault.type == "bad_model" and release.canary:
+        if fault.type in IN_A_MODEL and release.canary:
             raise InjectionError(f"Version {release.canary} is on trial. Promote it or roll it back first")
 
     def _check_config(self) -> None:
@@ -309,6 +317,8 @@ class Chaos:
     def _bad_version(self, fault: Fault) -> str:
         from chaoslab.training.train import fault_version
 
+        if fault.type == "feature_skew":
+            return fault_version(self._config, seed=fault.seed, mistake=MISCALCULATED[fault.severity][fault.seed % 2])
         return fault_version(self._config, SHUFFLED_LABELS[fault.severity], fault.seed)
 
     def _fault_versions(self) -> set[str]:

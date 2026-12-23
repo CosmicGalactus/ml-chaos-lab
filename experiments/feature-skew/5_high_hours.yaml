@@ -1,0 +1,5 @@
+type: feature_skew
+severity: high
+start_day: 38
+duration_days: 4
+seed: 2

@@ -202,6 +202,7 @@ Known limits:
   |---|---|---|---|
   | Purchases are broken | 2% of the last 12 hours, and at least 10 | 0 | 5% or more |
   | The version on trial looks bad | Agreement on alerts below 30% after 30 flagged purchases, below 55% after 60. Or it fails to score, or is worse by 0.05 once there are labels | never below 37% / 57% | useless model: never above 23% / 15% |
+  | The version on trial knows the inputs otherwise | An input is stranger to it than to the champion, by a PSI of more than 0.04 | up to 0.015 | amounts in another unit: 0.08 or more. Hours of another time zone: only on some days |
   | The inputs have moved | PSI above 0.06 for amount, category, distance, or amount against the card's average | up to 0.03 | above 0.08 after a day, even if weak |
   | Frauds are missed | The champion catches 10 points less than in its test | up to 8 points | calls a human, because the cause is unknown |
 
@@ -209,6 +210,10 @@ Known limits:
 - **One action for each incident, then patience.** An incident stays open until its alarm has been silent for
   a whole simulated day. Only then can the same alarm lead to another action. Another bad version is another
   incident, so it is stopped at once.
+- **A new version is compared with the champion, not with old data.** Whether an input looks strange depends on the
+  day, and the hour most of all. But both versions see the same purchases, so what is strange to both cancels out, also
+  during a drift. What only the new one finds strange was computed otherwise in its training. This needs one day of
+  purchases and no alerts, so it warns before the versions have disagreed even once.
 - **It checks, and it takes no credit for luck.** After a rollback, the version must be gone, and the
   rollback must be its own. A new model that raises more than four times as many alerts as in its test is taken back
   (healthy days reach three times). If a remedy does not help in time, or stops helping, a human is called.
@@ -314,5 +319,9 @@ Known limits:
   turns, and the second one is refused.
 - **An old fault cannot strike again.** After the data is erased, the same simulated days come again. So a
   fault only counts for the stream it was made for, and a command that still waits for it gives up.
+- **A mistake in the training is a fault of its own.** Training and serving share one implementation here, so the live
+  side cannot differ. But someone could train a version elsewhere, with other code. So this fault trains a model on hours
+  of another time zone or amounts in another unit, and releases it like any other. In its own test it looks perfect,
+  because the test has the same mistake.
 - **The strengths were measured, not guessed.** The model hardly notices mixed-up labels: with 75% of them
   shuffled, PR-AUC only fell from 0.98 to 0.92. That is why "low" already means 90%.

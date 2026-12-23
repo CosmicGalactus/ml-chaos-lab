@@ -188,7 +188,7 @@ def decide(incidents: Incidents, number: int, action: str) -> None:
     if incident is None:
         raise ValueError(f"There is no open incident {number}")
     if action not in AUTOMATIC.values():
-        raise ValueError(f"It can only do one of these: {', '.join(AUTOMATIC.values())}")
+        raise ValueError(f"It can only do one of these: {', '.join(sorted(set(AUTOMATIC.values())))}")
     if action == "roll back" and not incident.subject:
         raise ValueError("This incident is not about a version, so there is nothing to roll back")
     if incident.action == "retrain" and incident.retraining.get("state") == "releasing":
@@ -222,7 +222,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command")
     command = commands.add_parser("decide", help="choose yourself what to do about an open incident")
     command.add_argument("number", type=int)
-    command.add_argument("action", help=", ".join(AUTOMATIC.values()))
+    command.add_argument("action", help=", ".join(sorted(set(AUTOMATIC.values()))))
     args = parser.parse_args()
     try:
         incidents = Incidents(settings.DATABASE_URL)

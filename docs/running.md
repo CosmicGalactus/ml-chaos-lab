@@ -147,6 +147,7 @@ k3d cluster delete chaoslab
    | Config file | What happens | What the platform does |
    |---|---|---|
    | `bad_model.yaml` | A model trained on shuffled labels goes on trial | Rolls it back |
+   | `feature_skew.yaml` | A model goes on trial whose training computed an input otherwise, for example amounts in another currency | Rolls it back, and names this cause |
    | `broken_schema.yaml` | The amount is missing or has another name | Sets the purchases aside, and answers them with simple rules |
    | `data_drift.yaml` | Amounts rise, and one kind of shop becomes popular, for 4 days | Wants to train again, but it is over before there are labels. So nothing changes |
    | `long_drift.yaml` | The same for 30 days | Trains, tests and releases a new model about two weeks later |

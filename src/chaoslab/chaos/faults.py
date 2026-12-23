@@ -21,9 +21,17 @@ from pydantic import BaseModel, ConfigDict, Field, NaiveDatetime
 # How strong "low", "medium" and "high" are. Measured on two weeks of the real stream (healthy PR-AUC
 # 0.98): each step does visibly more harm than the one before.
 SHUFFLED_LABELS = {"low": 0.90, "medium": 0.97, "high": 1.0}  # PR-AUC about 0.83, 0.68, below 0.1
+# What the training computed otherwise than the live platform: the clock of another time zone, in hours, or
+# another unit for amounts. In their own tests, all of them look perfect. Live PR-AUC: 0.90, 0.81, 0.51 for the
+# hours, and 0.91, 0.43, 0.34 for the amounts.
+MISCALCULATED = {
+    "low": (("hour", 3), ("amount", 1.3)), "medium": (("hour", 6), ("amount", 2)), "high": (("hour", 12), ("amount", 100)),
+}
 BROKEN_SHARE = {"low": 0.05, "medium": 0.25, "high": 1.0}  # of all purchases
 DRIFT = {"low": (1.25, 0.1), "medium": (1.5, 0.2), "high": (2.0, 0.3)}  # PR-AUC 0.83, 0.61, 0.37
 DRIFT_TARGETS = ("travel", "misc_net", "shopping_net")  # one of these suddenly becomes popular
+# These two do not touch any purchase. A model that was trained badly takes the normal way of a release.
+IN_A_MODEL = ("bad_model", "feature_skew")
 MAX_AMOUNT = 1_000_000  # more would be refused as invalid, which is another fault
 
 
@@ -32,7 +40,7 @@ class Fault(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["bad_model", "broken_schema", "data_drift"]
+    type: Literal["bad_model", "feature_skew", "broken_schema", "data_drift"]
     severity: Literal["low", "medium", "high"]
     # In simulated time. The start counts from the beginning of the stream, not from the moment when
     # someone types the command. Otherwise the same config would hit other purchases each time.

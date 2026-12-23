@@ -21,6 +21,7 @@ from chaoslab.recovery.rules import (
     MOVED,
     STEADY_INPUTS,
     broken_and_all,
+    diagnose,
     least_agreement,
 )
 
@@ -33,6 +34,7 @@ ALARMS = {
 CAUSES = {
     "broken_schema": "Something is missing or wrong in them, so the model cannot score them.",
     "bad_model": "It is a bad model.",
+    "feature_skew": "Its training computed an input otherwise than the platform does, for example in another unit.",
     "data_drift": "People buy differently than in the data that the model has learned from.",
     "unknown": "The cause is not known.",
 }
@@ -53,6 +55,7 @@ NUMBERS = {
     "trial_agreement": "Share of the alerts that both versions raise",
     "trial_failures": "Purchases that the new version could not score",
     "trial_pr_auc": "PR-AUC of version {1} on the same purchases",
+    "trial_input_gap": "Input {0}: how much stranger it is to the new version than to the champion (PSI)",
     "live_recall": "Share of the frauds that version {0} caught",
     "drift_psi": "Change in {0} (PSI)",
 }
@@ -117,8 +120,9 @@ def tell(connection: psycopg.Connection) -> dict:
     connection.read_only = True
     connection.row_factory = dict_row
     rounds = connection.execute(
-        "SELECT at, numbers, extract(epoch FROM now() - measured_at)::float AS age FROM measurements ORDER BY id"
+        "SELECT id, at, numbers, extract(epoch FROM now() - measured_at)::float AS age FROM measurements ORDER BY id"
     ).fetchall()
+    measured = {entry["id"]: entry["numbers"] for entry in rounds}
     incidents = [Incident(**row) for row in connection.execute("SELECT * FROM incidents ORDER BY id")]
     answers = {row["incident_id"]: row for row in connection.execute(
         "SELECT DISTINCT ON (incident_id) incident_id, investigator, answer, problem, dollars, seconds,"
@@ -136,7 +140,8 @@ def tell(connection: psycopg.Connection) -> dict:
         "clock": _clock(rounds),
         "times": [_seconds(entry["at"]) for entry in rounds],
         "signs": _signs(rounds),
-        "incidents": [_incident(incident, answers.get(incident.id)) for incident in reversed(incidents)],
+        "incidents": [_incident(incident, answers.get(incident.id), measured[incident.round_id])
+                      for incident in reversed(incidents)],
         "releases": [_release(release) for release in reversed(releases)],
     }
 
@@ -232,9 +237,9 @@ def _remedy(incident: Incident) -> str:
     return f"A new model has to learn from the newest purchases. Now: {training['state']}{so_far}."
 
 
-def _incident(incident: Incident, answer: dict | None) -> dict:
+def _incident(incident: Incident, answer: dict | None, numbers: dict) -> dict:
     # What a human could do, first of all what the rules would have done.
-    remedies = sorted(AUTOMATIC.values(), key=lambda action: action != MEANING[incident.alarm][1])
+    remedies = sorted(dict.fromkeys(AUTOMATIC.values()), key=lambda action: action != MEANING[incident.alarm][1])
     remedies = [action for action in remedies if incident.subject or action != "roll back"]
     return {
         "id": incident.id,
@@ -251,18 +256,18 @@ def _incident(incident: Incident, answer: dict | None) -> dict:
         "decided_by": {"rules": "simple rules", A_HUMAN: None}.get(incident.decided_by, incident.decided_by),
         "commands": [f'python -m chaoslab.recovery.incidents decide {incident.id} "{action}"'
                      for action in remedies] if _state(incident) == "human" else [],
-        "ai": answer and _ai(incident, answer),
+        "ai": answer and _ai(incident, answer, numbers),
     }
 
 
-def _ai(incident: Incident, found: dict) -> dict:
+def _ai(incident: Incident, found: dict, numbers: dict) -> dict:
     """What the AI said, next to what the rules say about the same alarm."""
-    answer = found["answer"]
+    answer, rules = found["answer"], diagnose(numbers, incident.alarm, incident.subject)
     return {
         "name": found["investigator"], "looks": found["looks"], "seconds": found["seconds"],
         "dollars": found["dollars"], "text": answer["summary"] if answer else f"No answer: {found['problem']}.",
         "says": answer and f"{answer['cause']}, {answer['action']} ({answer['confidence']:.0%} sure)".replace("_", " "),
-        "rules_say": ", ".join(MEANING[incident.alarm]).replace("_", " "),
+        "rules_say": f"{rules.cause}, {rules.action}".replace("_", " "),
     }
 
 

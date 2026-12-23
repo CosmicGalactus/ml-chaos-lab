@@ -27,13 +27,13 @@ from chaoslab.config import load_config
 from chaoslab.features.card import FEATURES
 from chaoslab.recovery.incidents import Incident, Incidents
 from chaoslab.serving.database import Database
-from chaoslab.serving.export import NORMAL_PURCHASES, build
+from chaoslab.serving.export import build
 from chaoslab.serving.release import NotWorkingError, watch
 from chaoslab.serving.releases import MAX_SHARE, RefusedError, Releases
 from chaoslab.serving.scorer import Scorer
 from chaoslab.training import gate
 from chaoslab.training.metrics import evaluate, threshold_for
-from chaoslab.training.train import fit_lightgbm
+from chaoslab.training.train import NORMAL_PURCHASES, fit_lightgbm
 
 LEARN_FRAUDS, JUDGE_FRAUDS = 30, 50
 NEEDED = LEARN_FRAUDS + JUDGE_FRAUDS

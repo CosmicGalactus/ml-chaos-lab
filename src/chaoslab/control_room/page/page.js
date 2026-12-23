@@ -4,6 +4,7 @@ const EVERY = 5000  // milliseconds. The monitor measures just as often.
 const DAY = 86400
 const FAULTS = [
   ['A useless model goes on trial', 'bad_model.yaml'],
+  ['A new model has learned amounts in another currency', 'feature_skew.yaml'],
   ['The amount is missing in many purchases', 'broken_schema.yaml'],
   ['People buy differently for 30 days', 'long_drift.yaml'],
 ]

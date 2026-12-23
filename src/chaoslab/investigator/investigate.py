@@ -51,11 +51,15 @@ What was normal in 90 days without a fault
 - Drift over one day (PSI): amount, category, distance and amount against the card's average up to 0.03, age up \
 to 0.05, scores up to 0.08. Card activity over 7 days up to 0.65 around holidays.
 - Agreement on alerts between two healthy versions: at least 0.37 after 30 flagged purchases, and 0.57 after 60.
+- trial_input_gap, how much stranger an input is to the version on trial than to the champion: up to 0.015. The \
+hour of another time zone shows only on some days.
 - Share of alerts: up to 2.9 times the expected one. Recall in a week: at most 0.08 below the expected one.
 
 Causes and what helps
 - bad_model: a new version on trial is useless or fails. Action: roll back. Only a version on trial can be \
 rolled back.
+- feature_skew: a new version on trial had an input computed otherwise in its training than here, for example in \
+another unit or time zone. In its own test it looked fine. Action: roll back.
 - broken_schema: the sender changed the format, so purchases cannot be read. Action: use simple rules.
 - data_drift: the purchases themselves have changed, so the champion fits them less. Action: retrain.
 - unknown: none of these fits, or the numbers contradict each other. Action: call a human.
