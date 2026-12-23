@@ -61,7 +61,7 @@ def changed(active_fault, events, at=START):
 
 
 def test_every_fault_has_a_config_file_that_works():
-    for folder in (FOLDER, FOLDER.with_name("week-6")):
+    for folder in (FOLDER, FOLDER.with_name("first-signs")):
         found = {load_fault(path).type for path in folder.glob("*.yaml")}
         assert found == {"bad_model", "broken_schema", "data_drift"}
 

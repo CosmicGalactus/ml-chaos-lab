@@ -13,7 +13,7 @@ def time_split(
     """Return the four blocks, oldest first, and the start time of each later block.
 
     train: fit models. valid: choose the model and threshold. test: final honest score.
-    stream: whatever is left, kept unseen for the live replay from week 3.
+    stream: whatever is left, kept unseen for the live replay.
     """
     if sum(fractions.values()) > 1 - 1e-9:
         raise ValueError("Split fractions must add up to less than 1 to leave a stream block")
