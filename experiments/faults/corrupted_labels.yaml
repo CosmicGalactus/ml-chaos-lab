@@ -1,0 +1,5 @@
+type: corrupted_labels
+severity: medium    # low, medium or high
+start_day: 14       # simulated days after the first purchase of the stream. Labels need a week, and accuracy another one
+duration_days: 4
+seed: 1             # another seed gives another fault of the same kind

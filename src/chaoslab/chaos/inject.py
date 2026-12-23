@@ -174,7 +174,7 @@ class Chaos:
                 raise InjectionError("It is over, but the bad model scored nothing. Does the worker run?")
             return f"It is over. The bad model scored {outcome['scored']} purchases."
         planned, found = outcome["planned"], outcome["found"]
-        says = f"It is over. {found} of {planned} planned purchases arrived changed."
+        says = f"It is over. {found} of {planned} planned changes arrived."
         if planned and not found:
             raise InjectionError(f"{says} Does the replay see {self.file}?")
         return says

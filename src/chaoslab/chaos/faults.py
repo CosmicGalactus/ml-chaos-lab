@@ -30,6 +30,9 @@ MISCALCULATED = {
     "high": (("amount", 100), ("hour", 12), ("amount", 0.01), ("hour", -10), ("amount", 1000)),
 }
 BROKEN_SHARE = {"low": 0.05, "medium": 0.25, "high": 1.0}  # of all purchases
+# Of all labels. Fraud is so rare that one wrong label in a thousand already makes a healthy model look bad: it
+# seems to catch 80% instead of 97%. The others give 47% and 8%.
+FLIPPED_LABELS = {"low": 0.001, "medium": 0.005, "high": 0.05}
 DRIFT = {"low": (1.25, 0.1), "medium": (1.5, 0.2), "high": (2.0, 0.3)}  # PR-AUC 0.83, 0.61, 0.37
 DRIFT_TARGETS = ("travel", "misc_net", "shopping_net")  # one of these suddenly becomes popular
 # These two do not touch any purchase. A model that was trained badly takes the normal way of a release.
@@ -42,7 +45,7 @@ class Fault(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["bad_model", "feature_skew", "broken_schema", "data_drift"]
+    type: Literal["bad_model", "feature_skew", "broken_schema", "data_drift", "corrupted_labels"]
     severity: Literal["low", "medium", "high"]
     # In simulated time. The start counts from the beginning of the stream, not from the moment when
     # someone types the command. Otherwise the same config would hit other purchases each time.
@@ -77,12 +80,13 @@ class Active(BaseModel):
         except (OSError, ValueError):  # a problem here must never stop the replay
             return None
 
-    def change(self, purchase: dict, made_at: datetime) -> dict:
-        """The purchase as the replay sends it."""
-        if not self.start <= made_at < self.end:
-            return purchase
-        change = {"broken_schema": _break_schema, "data_drift": _drift}.get(self.fault.type)
-        return change(purchase, self.fault) if change else purchase
+    def change(self, event: dict, due: datetime) -> dict:
+        """The purchase or the label as the replay sends it."""
+        about_labels = self.fault.type == "corrupted_labels"
+        if not self.start <= due < self.end or ("is_fraud" in event) != about_labels:
+            return event
+        change = {"broken_schema": _break_schema, "data_drift": _drift, "corrupted_labels": _flip}.get(self.fault.type)
+        return change(event, self.fault) if change else event
 
 
 def _break_schema(purchase: dict, fault: Fault) -> dict:
@@ -103,6 +107,13 @@ def _drift(purchase: dict, fault: Fault) -> dict:
     return purchase
 
 
+def _flip(label: dict, fault: Fault) -> dict:
+    """The bank gets it wrong: a fraud that nobody reports, or a customer who denies an honest purchase."""
+    if _number(fault, label["txn_id"]) < FLIPPED_LABELS[fault.severity]:
+        label["is_fraud"] = not label["is_fraud"]
+    return label
+
+
 def _number(fault: Fault, txn_id: str) -> float:
     """Between 0 and 1, random but always the same for this purchase and seed."""
     digest = hashlib.sha256(f"{fault.type}/{fault.seed}/{txn_id}".encode()).digest()
@@ -117,12 +128,12 @@ class FaultFile:
         self._path, self._stream, self._every = path, stream, every
         self._active, self._next_look = None, 0.0
 
-    def change(self, purchase: dict, made_at: datetime) -> dict:
+    def change(self, event: dict, due: datetime) -> dict:
         if time.monotonic() >= self._next_look:
             self._active, self._next_look = Active.read(self._path), time.monotonic() + self._every
         if self._active is None or self._active.stream != self._stream:
-            return purchase
-        return self._active.change(purchase, made_at)
+            return event
+        return self._active.change(event, due)
 
 
 def stream_id(servers: str) -> str:

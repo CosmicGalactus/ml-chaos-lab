@@ -1,0 +1,5 @@
+type: corrupted_labels
+severity: high
+start_day: 66
+duration_days: 4
+seed: 1

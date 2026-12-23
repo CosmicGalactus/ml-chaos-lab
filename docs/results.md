@@ -210,6 +210,45 @@ experiments, but a review showed that during a real drift of 1.5, amounts twice 
 **To repeat it,** start an empty platform with `REPLAY_SPEED=7200` and inject the six files in
 `experiments/feature-skew` one after the other.
 
+## Wrong fraud labels
+
+**One wrong label in a thousand is enough** to make a perfect model look bad, because fraud is so rare. The champion was
+judged on 33 weeks of the test block with a part of the labels flipped, with two seeds each:
+
+| Labels flipped | It seems to catch | PR-AUC | Weeks in which the alarm is raised within 7 days |
+|---|---|---|---|
+| None | 98% | 0.98 | 0% |
+| 0.05% | 87% | 0.88 | 56% |
+| 0.1% (low) | 80% | 0.80 | 98% |
+| 0.5% (medium) | 47% | 0.48 | 100% |
+| 5% (high) | 8% | 0.14 | 100% |
+
+**On the running platform,** all six experiments called a human, and nothing was retrained or released. One simulated day
+took twelve seconds, and the labels were wrong for four days:
+
+| Labels flipped | Wrong labels (seed 1 / 2) | Noticed after |
+|---|---|---|
+| 0.1% | 21 / 12 | 47 h / 68 h |
+| 0.5% | 35 / 37 | 46 h / 15 h |
+| 5% | 806 / 917 | 12 h / 7 h |
+
+The cause is given as "unknown", because the rules cannot tell wrong labels from a new kind of fraud. To repeat it, inject the
+six files in `experiments/wrong-labels` one after the other.
+
+**What if a drift happens at the same time?** Then the platform trains on the wrong labels, and the gate judges with them.
+Medium drift was simulated offline from three different days each. "Afterwards" is measured with the true labels:
+
+| Labels flipped | Gate | PR-AUC in the next two weeks, old and new model |
+|---|---|---|
+| None | 3 of 3 passed | 0.63 → 0.81 |
+| 0.1% | 3 of 3 passed | 0.62 → 0.80 |
+| 0.5% | 1 of 3 passed | the one that passed: 0.60 → 0.76 |
+| 5% | 0 of 3 passed | would have been 0.65 → 0.65 |
+
+So a few wrong labels do little harm, and with many the new model cannot win clearly enough. These are 12 simulations with
+one kind of mistake: labels that are flipped by chance. Wrong labels that follow a pattern, such as one bank that reports
+nothing, were not tried.
+
 ## Releases and rollbacks
 
 One simulated day took twelve seconds. Two versions went on trial on the real data, each answering 10%
@@ -319,11 +358,11 @@ programs that stop, or people who step in, at the wrong moment. Three examples, 
 ## The AI investigator
 
 **The AI has not been measured yet,** because every request to a real model costs money. What is there: the
-investigator, its checks, 24 stored incidents, and the comparison that is waiting for it.
+investigator, its checks, 30 stored incidents, and the comparison that is waiting for it.
 
-The incidents come from the running platform on the real data: all four faults in three strengths, with the
-seeds 1 and 2, one simulated day in twelve seconds. The rules name the right cause and the right action for all
-24. That is no surprise. Their limits were chosen on faults with these two seeds, and each fault has
+The incidents come from the running platform on the real data: all five faults in three strengths, with the
+seeds 1 and 2, one simulated day in twelve seconds. The rules take the right action for all 30, and name the right cause
+for 24. For wrong labels they only say "unknown", so this is where an AI could do better. The rest is no surprise. Their limits were chosen on faults with these two seeds, and each of the other faults has
 a clear sign of its own. Two of the faults raise the same alarm, but one number tells them apart.
 
 The stand-in ran through all of them as well. It is no AI, so its answers count for nothing. It only shows that

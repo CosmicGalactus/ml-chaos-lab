@@ -33,7 +33,7 @@ def test_there_are_words_for_everything_that_can_happen():
     outcomes = re.search(r"outcome\s+text CHECK \(outcome IN\s+\(([^)]+)\)", SCHEMA)[1]
     assert set(story.RESULTS) == set(re.findall(r"'([^']+)'", outcomes))
     assert set(story.ALARMS) == set(MEANING)
-    assert set(story.CAUSES) == {*AUTOMATIC, "unknown"}
+    assert set(story.CAUSES) == {*AUTOMATIC, "corrupted_labels", "unknown"}
     assert {*story.ACTIONS, "retrain"} == {*AUTOMATIC.values(), CALL_A_HUMAN}
     assert set(story.RELEASES) == {"start", "canary", "promote", "rollback"}
 
@@ -102,6 +102,11 @@ def test_what_needs_a_human_comes_first(trial):
     trial.incidents.change(2, outcome="human", acted_at=trial.now, note="no new model after 18 days")
     told = tell(trial)
     assert told["about"] == 2 and told["text"].endswith("No new model after 18 days.")
+
+
+def test_missed_frauds_say_that_nobody_knows_why(platform):
+    platform.look(**{"live_recall[1]": 0.5})
+    assert tell(platform)["text"] == "Too many frauds are missed. The cause is not known."
 
 
 def test_old_numbers_are_not_good_news(platform):

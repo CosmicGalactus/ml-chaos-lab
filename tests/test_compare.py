@@ -81,3 +81,9 @@ def test_an_incident_never_gets_the_truth_of_another_fault():
         {**entry(number="f2"), "start": incident(72).opened_at, "end": incident(96).opened_at},
     ]
     assert collect(faults, [incident(75)]) == []  # too close to be sure
+
+
+def test_against_wrong_labels_only_a_human_helps():
+    wrong = {"type": "corrupted_labels"}
+    assert judge_one(wrong, "unknown", "call a human", None)["did"] == "right"
+    assert judge_one(wrong, "data_drift", "retrain", None)["did"] == "wrong"

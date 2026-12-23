@@ -61,6 +61,7 @@ rolled back.
 another unit or time zone. In its own test it looked fine. Action: roll back.
 - broken_schema: the sender changed the format, so purchases cannot be read. Action: use simple rules.
 - data_drift: the purchases themselves have changed, so the champion fits them less. Action: retrain.
+- corrupted_labels: a part of the labels is wrong, so a good model only looks bad. Action: call a human.
 - unknown: none of these fits, or the numbers contradict each other. Action: call a human.
 
 Rules for the answer
