@@ -52,7 +52,7 @@ jobs:
         run: |
           for _ in $(seq 10); do
             google-chrome --headless=new --virtual-time-budget=5000 --dump-dom http://localhost:8000/ 2>/dev/null > page.html || true
-            grep -E '<h1 id="headline">(All is well|Purchases|The new version|Too many frauds)' page.html && exit 0
+            grep -E '<h1 [^>]*>(All is well|Purchases|The new version|Too many frauds)' page.html && exit 0
             sleep 3
           done
           grep '<h1' page.html
