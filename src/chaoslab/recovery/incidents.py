@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 import psycopg
 from psycopg import sql
-from psycopg.rows import class_row
+from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
 from chaoslab import settings
@@ -151,6 +151,22 @@ class Incidents:
         finally:
             if alone and not self._connection.closed:
                 self._connection.execute("SELECT pg_advisory_unlock(2)")
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def investigation(self, number: int) -> dict | None:
+        """The first answer of an AI about this incident, whatever it is worth."""
+        with self._connection.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(
+                "SELECT * FROM investigations WHERE incident_id = %s ORDER BY made_at LIMIT 1", [number]
+            ).fetchone()
+
+    def waited_for(self, number: int) -> float:
+        """Real seconds since the incident was opened."""
+        return self._connection.execute(
+            "SELECT extract(epoch FROM now() - opened_really)::float FROM incidents WHERE id = %s", [number]
+        ).fetchone()[0]
 
     def answered_by_rules(self, after: datetime) -> tuple[datetime | None, int, int]:
         """Since when simple rules have answered broken purchases, and how many since then were answered

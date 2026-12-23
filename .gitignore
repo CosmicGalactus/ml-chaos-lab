@@ -17,3 +17,4 @@ models/
 experiments/active/*
 !experiments/active/.gitkeep
 experiments/log.jsonl
+experiments/ai_costs.jsonl

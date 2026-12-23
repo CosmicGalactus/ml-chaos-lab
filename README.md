@@ -3,10 +3,11 @@
 A fraud detection platform that gets broken on purpose, to measure how well it detects,
 diagnoses and repairs its own failures.
 
-**Status: week 7 of 10.** A live stream of transactions is scored continuously, and a dashboard shows
+**Status: week 8 of 10.** A live stream of transactions is scored continuously, and a dashboard shows
 whether the model still works. It runs with Docker Compose or on a small Kubernetes cluster. Three
 faults can be injected on purpose, and the platform recovers from each of them without help. Simple
-rules find the cause so far. Next week, an AI investigator will compete with them.
+rules find the cause. An AI investigator can do that as well, but it has not been measured with a real model
+yet, because that costs money.
 
 ![The dashboard after a drift: the incident, and the number of alerts before and after the new model](docs/dashboard.png)
 
@@ -191,6 +192,37 @@ command.
 It writes what it did to `experiments/log.jsonl`. That log holds the answers, and so do MLflow and
 `experiments/active/fault.json`. So nobody who looks for the cause may read them.
 
+### Let an AI investigate
+
+An AI can look for the cause of each incident as well, with tools that can only read. To see how that works
+without paying, leave the stand-in running in another terminal while you inject faults:
+
+```bash
+python -m chaoslab.investigator.investigate --watch --stand-in
+```
+
+The stand-in is no AI. It always takes the same looks and follows a few fixed rules. For the real one, you
+need an account for the Claude API, which charges for every request:
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+AI_LIMIT_DOLLARS=5 python -m chaoslab.investigator.investigate --watch
+```
+
+Without `AI_LIMIT_DOLLARS`, nothing is ever sent. The program adds up what it has spent in
+`experiments/ai_costs.jsonl`, and sends no request that could go over the limit.
+
+By default, the answers are only stored, and the simple rules decide. To let the recovery program act on the
+answers, set `DIAGNOSIS=ai` in `deploy/platform.env` and start the platform again.
+
+To compare the AI with the rules on the stored incidents in `experiments/incidents`, without the platform:
+
+```bash
+python -m chaoslab.investigator.compare run --stand-in
+```
+
+### Retraining with Prefect
+
 The retraining can also run in [Prefect](https://www.prefect.io), which tries failed steps again and keeps a
 history of all runs. `flows/retrain.py` says how.
 
@@ -206,6 +238,8 @@ worker <-> Redis (card history) -> API (only reads)
 monitor -> PostgreSQL (its numbers) -> recovery -> release log: roll back
                                                 -> worker: use the simple rules
                                                 -> training on this computer -> gate -> release log
+incident -> investigator on this computer <-> AI model
+                                          -> PostgreSQL (its answer) -> recovery, if it should listen
 ```
 
 Kafka here means Redpanda, a lighter server that speaks the same protocol.
@@ -228,6 +262,9 @@ Kafka here means Redpanda, a lighter server that speaks the same protocol.
 | Monitor | `monitoring/monitor.py`, `monitoring/drift.py` | Measures live accuracy and drift for Prometheus |
 | Decide | `recovery/rules.py`, `recovery/policy.py` | Finds the cause of an alarm, and says what may be done without asking |
 | Recover | `recovery/recover.py`, `recovery/incidents.py` | Opens an incident, acts, checks whether it helped, and closes it |
+| Investigate | `investigator/investigate.py`, `investigator/tools.py`, `investigator/case.py` | Lets an AI look for the cause, with tools that can only read |
+| Doubt | `investigator/answer.py`, `investigator/purse.py` | Checks the answer of the AI, and what it costs |
+| Compete | `investigator/compare.py` | Lets the rules and the AI judge the same stored incidents |
 | Bridge | `serving/fallback.py` | Simple rules for purchases that no model can score |
 | Retrain | `training/retrain.py`, `training/gate.py`, `flows/retrain.py` | Learns from the newest labels, and tests the new model against the champion |
 | Break | `chaos/faults.py`, `chaos/inject.py`, `chaos/verify.py` | Injects faults from config files, and checks that they arrived |
@@ -532,6 +569,40 @@ Known limits:
 - Two faults at the same time were only tried with made-up numbers, not on the running platform.
 - "Call a human" is a line in the log and a red number on the dashboard. Nobody's phone rings.
 
+## Investigator decisions
+
+- **The AI recommends, ordinary code decides.** It never gets access to Kubernetes, the database or the model
+  registry. It can ask for five kinds of information and gives one answer in a fixed form: a cause, an
+  action, a confidence and its evidence.
+- **Evidence must be real.** Every result of a tool has a name, such as `compare_models:2`. For each number, the
+  answer must say from which result it comes. If a single one was not in that result, a human decides.
+- **True evidence is not enough.** The numbers must also raise the alarm that goes with the cause. Nobody may
+  retrain when the inputs have not moved, and only a version on trial can be rolled back.
+- **A human decides** when the AI is less than 70% sure, when it names numbers that speak against its cause, and
+  when it does not answer within two minutes. The 70% are a first guess. A model's confidence is not a
+  probability, so the limit has to come from measured answers.
+- **An incident is frozen at its alarm.** The AI sees the ten days before it and nothing that came later. So the same
+  incident can be stored in a file and investigated again, and the rules and the AI judge exactly the same.
+- **It cannot look up the answer.** The log of the injected faults, the test score of a new version and the
+  diagnosis of the rules are not in there.
+- **It competes without risk.** As long as the rules decide, its answers are only stored.
+- **A slow AI blocks nothing.** It runs as a program of its own. The recovery program goes on with other incidents
+  while it waits.
+- **No key in the platform.** The investigator runs on this computer, like the training. So there is no secret in a
+  container, in Kubernetes or in this repository.
+- **Money has a limit that fails safe.** Before each request, the most that it could cost is written down as spent,
+  and corrected when the answer is there. So the limit holds even if the program dies in the middle, or two of
+  them run at once. A request that could go over it is not sent.
+- **A loop of our own, no framework.** Ask, run the tools, send the results back, at most eight times. That is about
+  sixty lines, and every step is stored.
+
+Known limits:
+
+- The AI can only act where the alarms of the rules are raised as well. It could name a cause earlier than they do,
+  but it would not be allowed to act on that yet.
+- Only incidents that the rules have opened are stored. So the comparison says nothing about faults that no
+  alarm notices, and that favours the rules.
+
 ## Fault decisions
 
 - **Faults come from outside, like real ones.** The replay changes the purchases before it sends them.
@@ -557,6 +628,28 @@ Known limits:
   fault only counts for the stream it was made for, and a command that still waits for it gives up.
 - **The strengths were measured, not guessed.** The model hardly notices mixed-up labels: with 75% of them
   shuffled, PR-AUC only fell from 0.98 to 0.92. That is why "low" already means 90%.
+
+## Week 8 results
+
+**The AI has not been measured yet,** because every request to a real model costs money. What is there: the
+investigator, its checks, 18 stored incidents, and the comparison that is waiting for it.
+
+The incidents come from the running platform on the real data: all three faults in three strengths, with the
+seeds 1 and 2, one simulated day in twelve seconds. The rules name the right cause and the right action for all
+18. That is no surprise. Their limits were chosen on faults with these two seeds, and each of their alarms has
+exactly one meaning so far. It gets interesting in week 9, when several faults raise the same alarm.
+
+The stand-in ran through all of them as well. It is no AI, so its answers count for nothing. It only shows that
+the tools, the checks and the comparison work. With `DIAGNOSIS=ai`, the running platform waited for its answer to
+a broken schema and then let the simple rules help, as it would do for a real model. While it waits, broken
+purchases get no answer. At normal speed, every second of thinking is 24 simulated minutes.
+
+A real investigation would cost about 5 to 10 cents with Claude Opus 5.6. This is an estimate from the length of
+the texts, not a measurement.
+
+**What a review found before this was finished:** ten problems, all fixed and with tests. With two programs at
+once or after a lost connection, the spending limit would not have held. A case could contain a round that was
+measured after the alarm. And an answer could pass every check and still leave a bad version on trial.
 
 ## Week 7 results
 

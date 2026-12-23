@@ -20,5 +20,10 @@ REPLAY_SPEED = float(os.environ.get("REPLAY_SPEED", "1440"))  # one simulated da
 # Where Prometheus reads the metrics. Each container opens it to its own private network only.
 METRICS_HOST = os.environ.get("METRICS_HOST", "127.0.0.1")
 WORKER_METRICS_PORT, MONITOR_METRICS_PORT, RECOVERY_METRICS_PORT = 9100, 9101, 9102
+# "ai" means that recovery waits for the answer of the investigator. Otherwise simple rules decide.
+DIAGNOSIS = os.environ.get("DIAGNOSIS", "rules")
 # Anything else than "on" means that a human has to act. So a spelling mistake does no harm.
 AUTOMATIC_RECOVERY = os.environ.get("AUTOMATIC_RECOVERY", "on") == "on"
+# The investigator never sends a paid request unless this is above 0. It counts everything it has ever spent.
+AI_LIMIT_DOLLARS = float(os.environ.get("AI_LIMIT_DOLLARS", "0"))
+AI_MODEL = os.environ.get("AI_MODEL", "claude-opus-5-6")
