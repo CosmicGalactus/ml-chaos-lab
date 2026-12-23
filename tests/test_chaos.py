@@ -22,10 +22,11 @@ from chaoslab.chaos import verify
 from chaoslab.chaos.faults import MISCALCULATED, Active, Fault, FaultFile, load_fault, stream_id
 from chaoslab.chaos.inject import NOTICE, Chaos, InjectionError
 from chaoslab.monitoring.clock import Moment
+from chaoslab.monitoring.monitor import LabelCollector
 from chaoslab.replay.transactions import replay
 from chaoslab.serving.export import build
 from chaoslab.serving.schema import Transaction
-from chaoslab.stream import PARTITIONS, replay_headers
+from chaoslab.stream import LABEL_DELAY, PARTITIONS, replay_headers
 from chaoslab.training import train
 from chaoslab.training.train import fault_version
 
@@ -162,6 +163,25 @@ def test_the_replay_sends_the_fault_and_the_platform_sets_the_broken_purchases_a
     assert set(query("SELECT reason, detail FROM rejected_events")) == {("invalid", "amount: missing")}
     assert "simulated day" in caplog.text
     assert not any(word in caplog.text.lower() for word in ("fault", "broken", "chaos"))  # it must not tell
+
+
+def test_wrong_labels_arrive_as_planned_and_no_purchase_changes(
+    database, database_url, topics, stream, window, tmp_path, query
+):
+    shifted = {name: at + LABEL_DELAY for name, at in window.items()}
+    now = active("corrupted_labels", "high", stream=stream_id(SERVERS), **shifted)
+    now.write(tmp_path / "faults.json")
+    replay(stream, SERVERS, topics, FAST, tmp_path / "faults.json")
+    collector = LabelCollector(SERVERS, topics.labels, database)
+    rows = pd.read_parquet(stream).set_index("txn_id")
+    while len(stored := dict(query("SELECT txn_id, is_fraud FROM labels"))) < len(rows):
+        collector.collect()
+    collector.consumer.close()
+    planned = verify.planned_changes(now, stream)
+    assert {name for name, fraud in stored.items() if fraud != bool(rows.loc[name, "is_fraud"])} == set(planned)
+    assert 5 < len(planned) < 30 and verify.count_arrived(planned, database_url) == (len(planned), 0)
+    events = purchases(50)
+    assert changed(now, events, shifted["start"]) == events
 
 
 def test_a_restarted_replay_goes_on_with_the_same_fault(worker, topics, stream, window, tmp_path, query):

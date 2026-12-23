@@ -56,7 +56,9 @@ def read(folder: Path) -> list[tuple[str, dict, Case]]:
 def judge_one(truth: dict, cause: str | None, action: str | None, problem: str | None) -> dict:
     """What would have been done, and was that right?"""
     done = CALL_A_HUMAN if problem or action is None else action
-    did = "human" if done == CALL_A_HUMAN else "right" if done == AUTOMATIC[truth["type"]] else "wrong"
+    # Nothing that the platform can do helps against wrong labels, so there a human is the right answer.
+    right = AUTOMATIC.get(truth["type"], CALL_A_HUMAN)
+    did = "right" if done == right else "human" if done == CALL_A_HUMAN else "wrong"
     return {"cause": cause, "right_cause": cause == truth["type"], "did": did, "problem": problem or ""}
 
 

@@ -176,4 +176,4 @@ def test_the_causes_have_the_names_of_the_faults():
 
     from chaoslab.chaos.faults import Fault
 
-    assert set(AUTOMATIC) == set(get_args(Fault.model_fields["type"].annotation))
+    assert {*AUTOMATIC, "corrupted_labels"} == set(get_args(Fault.model_fields["type"].annotation))

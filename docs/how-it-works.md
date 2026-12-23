@@ -325,5 +325,9 @@ Known limits:
   side cannot differ. But someone could train a version elsewhere, with other code. So this fault trains a model on hours
   of another time zone or amounts in another unit, and releases it like any other. In its own test it looks perfect,
   because the test has the same mistake.
+- **Wrong labels call for a human, and need no protection of their own.** The model is fine and only looks bad, so
+  neither a rollback nor a retraining would help. The platform cannot name this cause: missed frauds look the same if
+  fraudsters have changed their ways. If a drift happens at the same time, it does learn from the wrong labels. But in 12
+  simulations, the gate let no harmful model through.
 - **The strengths were measured, not guessed.** The model hardly notices mixed-up labels: with 75% of them
   shuffled, PR-AUC only fell from 0.98 to 0.92. That is why "low" already means 90%.

@@ -30,7 +30,7 @@ class Answer(BaseModel):
     summary: str = Field(description="two or three plain sentences for the person on duty")
     evidence: list[Evidence] = Field(description="the numbers that speak for this cause")
     against: list[Evidence] = Field(description="the numbers that do not fit it, or an empty list")
-    cause: Literal["bad_model", "feature_skew", "broken_schema", "data_drift", "unknown"]
+    cause: Literal["bad_model", "feature_skew", "broken_schema", "data_drift", "corrupted_labels", "unknown"]
     action: Literal["roll back", "use simple rules", "retrain", "call a human"]
     confidence: float = Field(description="how sure you are of the cause, from 0 to 1", allow_inf_nan=False)
 

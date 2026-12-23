@@ -20,6 +20,7 @@ The purchases are **simulated** (the Sparkov dataset). Real fraud is much harder
 | Does it notice a mistake that no offline test can show? | Yes, 6 of 6: models that learned amounts in another unit or hours of another time zone were stopped at the first look, within 7 simulated hours |
 | How much harm does a bad model do? | It was rolled back at the first alarm, after 224 purchases instead of about 1,050 |
 | Does a new model help after a drift? | Partly: PR-AUC 0.88 instead of 0.67, and 14 alerts a day instead of 53 |
+| Do wrong fraud labels fool it? | No: 6 of 6 called a human, and no model learned from them. 12 wrong labels were enough for the alarm |
 | Does it raise false alarms? | None in 90 healthy days |
 | Does a crash lose purchases? | No: 277,859 of 277,859 were scored exactly once, although every part was killed while busy |
 | Is an AI better at finding the cause than simple rules? | **Not known yet.** The investigator is built, but it has not been tried with a real model, because that costs money |

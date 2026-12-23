@@ -148,6 +148,7 @@ k3d cluster delete chaoslab
    |---|---|---|
    | `bad_model.yaml` | A model trained on shuffled labels goes on trial | Rolls it back |
    | `feature_skew.yaml` | A model goes on trial whose training computed an input otherwise, for example amounts in another currency | Rolls it back, and names this cause |
+   | `corrupted_labels.yaml` | A part of the fraud labels is wrong | Calls a human. Nothing that it can do would help |
    | `broken_schema.yaml` | The amount is missing or has another name | Sets the purchases aside, and answers them with simple rules |
    | `data_drift.yaml` | Amounts rise, and one kind of shop becomes popular, for 4 days | Wants to train again, but it is over before there are labels. So nothing changes |
    | `long_drift.yaml` | The same for 30 days | Trains, tests and releases a new model about two weeks later |
@@ -175,7 +176,7 @@ To see what happens without help, set `AUTOMATIC_RECOVERY=off` in `deploy/platfo
 platform. It then only writes down what is wrong.
 
 Each config file sets the strength (`low`, `medium` or `high`), the start, the duration and a random seed.
-The command stays until the fault is over, and then counts how many of the planned purchases really
+The command stays until the fault is over, and then counts how many of the planned changes really
 arrived changed, or how many the bad model scored. If you close it, `--continue` goes on and `--stop`
 ends the fault.
 

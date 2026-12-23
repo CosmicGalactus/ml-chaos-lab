@@ -1,0 +1,5 @@
+type: corrupted_labels
+severity: medium
+start_day: 40
+duration_days: 4
+seed: 1

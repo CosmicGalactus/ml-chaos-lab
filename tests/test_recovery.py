@@ -12,6 +12,7 @@ from chaoslab.recovery.policy import CALL_A_HUMAN
 from chaoslab.recovery.recover import Overview, Recovery
 from chaoslab.recovery.rules import Diagnosis, Evidence, diagnose
 from chaoslab.serving.database import Rejection
+from chaoslab.training.retrain import Retraining
 
 HOUR, DAY = timedelta(hours=1), timedelta(days=1)
 
@@ -615,3 +616,11 @@ def test_the_rules_have_to_answer_nearly_all(platform):
     platform.incidents.change(1, outcome=None, eased_at=None)
     platform.look(**BROKEN)
     assert platform.newest().outcome is None
+
+
+def test_nobody_learns_from_wrong_labels(platform, database_url):
+    """They make a good model look bad. That calls a human, and asks for no new model."""
+    platform.look_for(days=2, **{"live_recall[1]": 0.5})
+    assert (platform.newest().alarm, platform.newest().action, platform.newest().state) == (
+        "frauds_missed", CALL_A_HUMAN, "needs a human")
+    assert Retraining(database_url, {}).asking() is None and len(platform.releases.history()) == 1

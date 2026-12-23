@@ -186,7 +186,7 @@ def replay(
     faults = FaultFile(fault_file, stream_id(servers)) if fault_file else None
     for message in paced(timeline(path, topics, after), speed, start):
         event = message.event
-        if faults and message.topic == topics.transactions:
+        if faults:
             # Only now, when it is due. At night it has been waiting for a while, and a fault that was
             # injected meanwhile would miss it.
             event = faults.change(event, message.due)

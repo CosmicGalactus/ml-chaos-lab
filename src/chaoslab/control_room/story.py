@@ -37,6 +37,7 @@ CAUSES = {
     "bad_model": "It is a bad model.",
     "feature_skew": "Its training computed an input otherwise than the platform does, for example in another unit.",
     "data_drift": "People buy differently than in the data that the model has learned from.",
+    "corrupted_labels": "A part of the fraud labels is wrong, so a good model only looks bad.",
     "unknown": "The cause is not known.",
 }
 ACTIONS = {
@@ -189,7 +190,7 @@ def _summary(incident: Incident) -> dict:
     if incident.outcome is None:
         return {"headline": _title(incident), "text": " ".join(filter(None, (cause, remedy, result)))}
     if incident.outcome == "human":
-        return {"headline": RESULTS["human"], "text": f"{noticed} {result}"}
+        return {"headline": RESULTS["human"], "text": f"{noticed} {result if incident.note else cause}"}
     return {"headline": _result(incident),
             "text": f"{noticed} {result if incident.note else remedy} Once all has been quiet for a day, this is over."}
 
