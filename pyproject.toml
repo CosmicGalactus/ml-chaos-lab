@@ -24,10 +24,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27"]
+ai = ["anthropic>=2.25,<3"]
+dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27", "chaoslab[ai]"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"chaoslab.control_room" = ["page/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

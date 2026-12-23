@@ -783,10 +783,7 @@
     "tooltip": {
      "mode": "multi",
      "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
+    }
    }
   },
   {
@@ -887,10 +884,7 @@
     "tooltip": {
      "mode": "multi",
      "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
+    }
    }
   },
   {
@@ -1033,10 +1027,7 @@
     "tooltip": {
      "mode": "multi",
      "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
+    }
    }
   },
   {
@@ -1137,10 +1128,7 @@
     "tooltip": {
      "mode": "multi",
      "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
+    }
    }
   },
   {
@@ -1213,1605 +1201,1590 @@
     "tooltip": {
      "mode": "multi",
      "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
+    }
    }
   },
   {
    "id": 17,
    "type": "row",
    "title": "Is a new version on trial? (both score every purchase, but the new one only answers a few)",
-   "collapsed": false,
+   "collapsed": true,
    "gridPos": {
     "x": 0,
     "y": 22,
     "w": 24,
     "h": 1
    },
-   "panels": []
-  },
-  {
-   "id": 18,
-   "type": "stat",
-   "title": "Releases",
-   "description": "Vertical lines in the graphs mark releases. The comparison covers the trial, at most the last 7 simulated days. If the new version fails, the champion answers instead.",
-   "gridPos": {
-    "x": 0,
-    "y": 23,
-    "w": 6,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
+   "panels": [
     {
-     "refId": "A",
+     "id": 18,
+     "type": "stat",
+     "title": "Releases",
+     "description": "Vertical lines in the graphs mark releases. The comparison covers the trial, at most the last 7 simulated days. If the new version fails, the champion answers instead.",
+     "gridPos": {
+      "x": 0,
+      "y": 23,
+      "w": 6,
+      "h": 8
+     },
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "chaoslab_release",
-     "legendFormat": "Newest release: champion {{champion}}, on trial {{canary}}",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "B",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_canary_share",
-     "legendFormat": "Answered by the new version",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "C",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_trial_purchases",
-     "legendFormat": "Purchases compared",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "D",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_trial_failures",
-     "legendFormat": "Failed by the new version",
-     "instant": true,
-     "range": false
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "locale",
-     "decimals": 0,
-     "noValue": "no data",
-     "color": {
-      "mode": "fixed",
-      "fixedColor": "text"
-     }
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "B"
-      },
-      "properties": [
-       {
-        "id": "unit",
-        "value": "percentunit"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "D"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "thresholds"
-        }
-       },
-       {
-        "id": "thresholds",
-        "value": {
-         "mode": "absolute",
-         "steps": [
-          {
-           "color": "text",
-           "value": null
-          },
-          {
-           "color": "#dc3c3d",
-           "value": 1
-          }
-         ]
-        }
-       }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "colorMode": "value",
-    "graphMode": "none",
-    "textMode": "value_and_name",
-    "orientation": "horizontal",
-    "justifyMode": "auto",
-    "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ],
-     "fields": "",
-     "values": false
-    }
-   }
-  },
-  {
-   "id": 19,
-   "type": "timeseries",
-   "title": "Agreement on alerts",
-   "description": "Of all purchases that either version flags, the share that both flag. This needs no labels, so it is the first warning. It appears from 30 flagged purchases on. Below 30%, or from 60 flagged purchases on below 55% (dashed line), the new version is rolled back. In 90 days without any fault, no healthy version got there.",
-   "gridPos": {
-    "x": 6,
-    "y": 23,
-    "w": 6,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_trial_agreement",
-     "legendFormat": "Agreement",
-     "range": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "percentunit",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 2,
-      "fillOpacity": 10,
-      "showPoints": "never",
-      "axisBorderShow": false,
-      "spanNulls": 60000,
-      "thresholdsStyle": {
-       "mode": "dashed"
-      }
-     },
-     "noValue": "no data",
-     "min": 0,
-     "max": 1,
-     "decimals": 0,
-     "thresholds": {
-      "mode": "absolute",
-      "steps": [
-       {
-        "color": "transparent",
-        "value": null
-       },
-       {
-        "color": "#9c9c9c",
-        "value": 0.55
-       }
-      ]
-     }
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#338ced"
-        }
-       }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "legend": {
-     "showLegend": false,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": []
-    },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
-   }
-  },
-  {
-   "id": 20,
-   "type": "timeseries",
-   "title": "Alerts during the trial",
-   "description": "What each version would flag, whether or not its answer counted.",
-   "gridPos": {
-    "x": 12,
-    "y": 23,
-    "w": 6,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_trial_alerts{raised_by=\"both\"}",
-     "legendFormat": "Both",
-     "range": true
-    },
-    {
-     "refId": "B",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_trial_alerts{raised_by=\"champion\"}",
-     "legendFormat": "Only the champion",
-     "range": true
-    },
-    {
-     "refId": "C",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_trial_alerts{raised_by=\"canary\"}",
-     "legendFormat": "Only the new version",
-     "range": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 2,
-      "fillOpacity": 0,
-      "showPoints": "never",
-      "axisBorderShow": false,
-      "spanNulls": 60000,
-      "axisSoftMax": 5
-     },
-     "noValue": "no data",
-     "min": 0,
-     "decimals": 0
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#338ced"
-        }
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "B"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#e76624"
-        }
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "C"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#00a888"
-        }
-       }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "legend": {
-     "showLegend": true,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": [
-      "lastNotNull"
-     ]
-    },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
-   }
-  },
-  {
-   "id": 21,
-   "type": "timeseries",
-   "title": "PR-AUC on the same purchases",
-   "description": "The verdict, but a week late, because that is when labels arrive. It goes on after a trial is over, until the next one starts, to show whether the decision was right. It needs 20 labelled frauds.",
-   "gridPos": {
-    "x": 18,
-    "y": 23,
-    "w": 6,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_trial_pr_auc{role=\"champion\"}",
-     "legendFormat": "Champion, version {{model_version}}",
-     "range": true
-    },
-    {
-     "refId": "B",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_trial_pr_auc{role=\"canary\"}",
-     "legendFormat": "On trial, version {{model_version}}",
-     "range": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 2,
-      "fillOpacity": 0,
-      "showPoints": "never",
-      "axisBorderShow": false,
-      "spanNulls": 60000
-     },
-     "noValue": "no data",
-     "min": 0,
-     "max": 1,
-     "decimals": 3
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#338ced"
-        }
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "B"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#e76624"
-        }
-       }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "legend": {
-     "showLegend": true,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": [
-      "lastNotNull"
-     ]
-    },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
-   }
-  },
-  {
-   "id": 22,
-   "type": "row",
-   "title": "Have the inputs changed? (needs no labels, so it warns a week earlier)",
-   "collapsed": false,
-   "gridPos": {
-    "x": 0,
-    "y": 31,
-    "w": 24,
-    "h": 1
-   },
-   "panels": []
-  },
-  {
-   "id": 23,
-   "type": "timeseries",
-   "title": "Drift over time (PSI)",
-   "description": "Each line shows the input that moved most in its group. In 90 days without any fault, purchases stayed below 0.05 and scores below 0.1. If amount, category or distance get above 0.06 (dashed line), an incident is opened. Card activity reached 0.65 in December, when people shop more. That is a real change, but not a fault.",
-   "gridPos": {
-    "x": 0,
-    "y": 32,
-    "w": 8,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "max(chaoslab_drift_psi{window=\"1d\",feature!=\"score\"})",
-     "legendFormat": "Purchases, last day",
-     "range": true
-    },
-    {
-     "refId": "B",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_drift_psi{window=\"1d\",feature=\"score\"}",
-     "legendFormat": "Scores of version {{model_version}}, last day",
-     "range": true
-    },
-    {
-     "refId": "C",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "max(chaoslab_drift_psi{window=\"7d\"})",
-     "legendFormat": "Card activity, last 7 days",
-     "range": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 2,
-      "fillOpacity": 0,
-      "showPoints": "never",
-      "axisBorderShow": false,
-      "spanNulls": 60000,
-      "thresholdsStyle": {
-       "mode": "dashed"
-      },
-      "axisSoftMax": 0.3
-     },
-     "noValue": "no data",
-     "min": 0,
-     "decimals": 2,
-     "thresholds": {
-      "mode": "absolute",
-      "steps": [
-       {
-        "color": "transparent",
-        "value": null
-       },
-       {
-        "color": "#9c9c9c",
-        "value": 0.06
-       }
-      ]
-     }
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#338ced"
-        }
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "B"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#e76624"
-        }
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "C"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#00a888"
-        }
-       }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "legend": {
-     "showLegend": true,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": [
-      "lastNotNull"
-     ]
-    },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
-   }
-  },
-  {
-   "id": 24,
-   "type": "bargauge",
-   "title": "Purchases and scores, 1 day",
-   "description": "The last simulated day compared with the validation data. Every hour of the day keeps its usual weight, so a busier hour alone changes nothing. Green: below 0.06, normal. Amber: up to 0.25, look into it. Red: above 0.25, a big shift. Age and score do not count for incidents, because they also move without a fault. Empty when there are too few purchases to compare.",
-   "gridPos": {
-    "x": 8,
-    "y": 32,
-    "w": 6,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "sort_desc(chaoslab_drift_psi{window=\"1d\"})",
-     "legendFormat": "{{feature}}",
-     "instant": true,
-     "range": false
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "decimals": 2,
-     "min": 0,
-     "max": 0.5,
-     "noValue": "no data",
-     "color": {
-      "mode": "thresholds"
-     },
-     "thresholds": {
-      "mode": "absolute",
-      "steps": [
-       {
-        "color": "#0aac23",
-        "value": null
-       },
-       {
-        "color": "#fbb315",
-        "value": 0.06
-       },
-       {
-        "color": "#dc3c3d",
-        "value": 0.25
-       }
-      ]
-     }
-    },
-    "overrides": []
-   },
-   "options": {
-    "orientation": "horizontal",
-    "displayMode": "basic",
-    "valueMode": "color",
-    "showUnfilled": true,
-    "sizing": "manual",
-    "minVizHeight": 14,
-    "maxVizHeight": 18,
-    "namePlacement": "left",
-    "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ],
-     "fields": "",
-     "values": false
-    },
-    "legend": {
-     "showLegend": false
-    },
-    "text": {
-     "titleSize": 12,
-     "valueSize": 13
-    }
-   },
-   "transformations": [
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "distance_from_home_km",
-      "renamePattern": "distance"
-     }
-    },
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "amount_vs_card_avg",
-      "renamePattern": "amount vs usual"
-     }
-    },
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "hours_since_last",
-      "renamePattern": "time since last"
-     }
-    },
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "is_weekend",
-      "renamePattern": "weekend"
-     }
-    },
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "^(.*)_(.*)$",
-      "renamePattern": "$1 $2"
-     }
-    }
-   ]
-  },
-  {
-   "id": 25,
-   "type": "bargauge",
-   "title": "Card activity, 7 days",
-   "description": "How often cards are used. This follows the weekday and the season, so it has no limit of its own.",
-   "gridPos": {
-    "x": 14,
-    "y": 32,
-    "w": 6,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "sort_desc(chaoslab_drift_psi{window=\"7d\"})",
-     "legendFormat": "{{feature}}",
-     "instant": true,
-     "range": false
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "decimals": 2,
-     "min": 0,
-     "max": 1,
-     "noValue": "no data",
-     "color": {
-      "mode": "thresholds"
-     },
-     "thresholds": {
-      "mode": "absolute",
-      "steps": [
-       {
-        "color": "#338ced",
-        "value": null
-       }
-      ]
-     }
-    },
-    "overrides": []
-   },
-   "options": {
-    "orientation": "horizontal",
-    "displayMode": "basic",
-    "valueMode": "text",
-    "showUnfilled": true,
-    "sizing": "manual",
-    "minVizHeight": 14,
-    "maxVizHeight": 18,
-    "namePlacement": "left",
-    "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ],
-     "fields": "",
-     "values": false
-    },
-    "legend": {
-     "showLegend": false
-    },
-    "text": {
-     "titleSize": 12,
-     "valueSize": 13
-    }
-   },
-   "transformations": [
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "distance_from_home_km",
-      "renamePattern": "distance"
-     }
-    },
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "amount_vs_card_avg",
-      "renamePattern": "amount vs usual"
-     }
-    },
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "hours_since_last",
-      "renamePattern": "time since last"
-     }
-    },
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "is_weekend",
-      "renamePattern": "weekend"
-     }
-    },
-    {
-     "id": "renameByRegex",
-     "options": {
-      "regex": "^(.*)_(.*)$",
-      "renamePattern": "$1 $2"
-     }
-    }
-   ]
-  },
-  {
-   "id": 26,
-   "type": "stat",
-   "title": "Contradictions",
-   "description": "All four should be 0. The first is the share of the last simulated day's purchases whose input 'hour' does not match their time. The others count messages in the last real minute. A time is wrong if it is more than 30 minutes away from when the message was sent. A few are normal right after the replay restarts.",
-   "gridPos": {
-    "x": 20,
-    "y": 32,
-    "w": 4,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_wrong_hour_share",
-     "legendFormat": "Scored with a wrong hour",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "B",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "sum(increase(chaoslab_wrong_time_total{topic=\"transactions\"}[1m]))",
-     "legendFormat": "Purchases with a wrong time",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "C",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "sum(increase(chaoslab_wrong_time_total{topic=\"labels\"}[1m]))",
-     "legendFormat": "Labels with a wrong time",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "D",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "sum(increase(chaoslab_labels_total{outcome=\"corrected\"}[1m]))",
-     "legendFormat": "Labels corrected later",
-     "instant": true,
-     "range": false
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "locale",
-     "decimals": 0,
-     "noValue": "no data",
-     "color": {
-      "mode": "thresholds"
-     },
-     "thresholds": {
-      "mode": "absolute",
-      "steps": [
-       {
-        "color": "text",
-        "value": null
-       },
-       {
-        "color": "#fbb315",
-        "value": 0.001
-       }
-      ]
-     }
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
-      },
-      "properties": [
-       {
-        "id": "unit",
-        "value": "percentunit"
-       },
-       {
-        "id": "decimals",
-        "value": 1
-       }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "colorMode": "value",
-    "graphMode": "none",
-    "textMode": "value_and_name",
-    "orientation": "horizontal",
-    "justifyMode": "auto",
-    "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ],
-     "fields": "",
-     "values": false
-    }
-   }
-  },
-  {
-   "id": 27,
-   "type": "row",
-   "title": "Is the service healthy?",
-   "collapsed": false,
-   "gridPos": {
-    "x": 0,
-    "y": 40,
-    "w": 24,
-    "h": 1
-   },
-   "panels": []
-  },
-  {
-   "id": 28,
-   "type": "stat",
-   "title": "Services",
-   "description": "Whether Prometheus can reach each service, and whether the replay has sent something in the last minute. With several workers, one that hangs counts as down. The replay ends when all 90 days are through. After a restart of Docker, let it go on with: docker compose start replay",
-   "gridPos": {
-    "x": 0,
-    "y": 41,
-    "w": 4,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "min(up{job=\"worker\"}) or vector(0)",
-     "legendFormat": "Worker",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "B",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "min(up{job=\"monitor\"}) or vector(0)",
-     "legendFormat": "Monitor",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "C",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "min(up{job=\"recovery\"}) or vector(0)",
-     "legendFormat": "Recovery",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "D",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "min(up{job=\"api\"}) or vector(0)",
-     "legendFormat": "API",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "F",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "min(up{job=\"redpanda\"}) or vector(0)",
-     "legendFormat": "Kafka",
-     "instant": true,
-     "range": false
-    },
-    {
-     "refId": "E",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "chaoslab_replay_silent_seconds < bool 60",
-     "legendFormat": "Replay",
-     "instant": true,
-     "range": false
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "color": {
-      "mode": "thresholds"
-     },
-     "thresholds": {
-      "mode": "absolute",
-      "steps": [
-       {
-        "color": "#dc3c3d",
-        "value": null
-       },
-       {
-        "color": "#0aac23",
-        "value": 1
-       }
-      ]
-     },
-     "mappings": [
+     "targets": [
       {
-       "type": "value",
-       "options": {
-        "0": {
-         "text": "Down"
-        },
-        "1": {
-         "text": "Up"
-        }
-       }
-      }
-     ]
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "E"
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_release",
+       "legendFormat": "Newest release: champion {{champion}}, on trial {{canary}}",
+       "instant": true,
+       "range": false
       },
-      "properties": [
+      {
+       "refId": "B",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_canary_share",
+       "legendFormat": "Answered by the new version",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "C",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_trial_purchases",
+       "legendFormat": "Purchases compared",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "D",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_trial_failures",
+       "legendFormat": "Failed by the new version",
+       "instant": true,
+       "range": false
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "locale",
+       "decimals": 0,
+       "noValue": "no data",
+       "color": {
+        "mode": "fixed",
+        "fixedColor": "text"
+       }
+      },
+      "overrides": [
        {
-        "id": "mappings",
-        "value": [
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "B"
+        },
+        "properties": [
          {
-          "type": "value",
-          "options": {
-           "0": {
-            "text": "Stopped"
-           },
-           "1": {
-            "text": "Running"
-           }
+          "id": "unit",
+          "value": "percentunit"
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "D"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "thresholds"
+          }
+         },
+         {
+          "id": "thresholds",
+          "value": {
+           "mode": "absolute",
+           "steps": [
+            {
+             "color": "text",
+             "value": null
+            },
+            {
+             "color": "#dc3c3d",
+             "value": 1
+            }
+           ]
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "colorMode": "value",
+      "graphMode": "none",
+      "textMode": "value_and_name",
+      "orientation": "horizontal",
+      "justifyMode": "auto",
+      "reduceOptions": {
+       "calcs": [
+        "lastNotNull"
+       ],
+       "fields": "",
+       "values": false
+      }
+     }
+    },
+    {
+     "id": 19,
+     "type": "timeseries",
+     "title": "Agreement on alerts",
+     "description": "Of all purchases that either version flags, the share that both flag. This needs no labels, so it is the first warning. It appears from 30 flagged purchases on. Below 30%, or from 60 flagged purchases on below 55% (dashed line), the new version is rolled back. In 90 days without any fault, no healthy version got there.",
+     "gridPos": {
+      "x": 6,
+      "y": 23,
+      "w": 6,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_trial_agreement",
+       "legendFormat": "Agreement",
+       "range": true
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "percentunit",
+       "custom": {
+        "drawStyle": "line",
+        "lineWidth": 2,
+        "fillOpacity": 10,
+        "showPoints": "never",
+        "axisBorderShow": false,
+        "spanNulls": 60000,
+        "thresholdsStyle": {
+         "mode": "dashed"
+        }
+       },
+       "noValue": "no data",
+       "min": 0,
+       "max": 1,
+       "decimals": 0,
+       "thresholds": {
+        "mode": "absolute",
+        "steps": [
+         {
+          "color": "transparent",
+          "value": null
+         },
+         {
+          "color": "#9c9c9c",
+          "value": 0.55
+         }
+        ]
+       }
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#338ced"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "showLegend": false,
+       "displayMode": "list",
+       "placement": "bottom",
+       "calcs": []
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "none"
+      }
+     }
+    },
+    {
+     "id": 20,
+     "type": "timeseries",
+     "title": "Alerts during the trial",
+     "description": "What each version would flag, whether or not its answer counted.",
+     "gridPos": {
+      "x": 12,
+      "y": 23,
+      "w": 6,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_trial_alerts{raised_by=\"both\"}",
+       "legendFormat": "Both",
+       "range": true
+      },
+      {
+       "refId": "B",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_trial_alerts{raised_by=\"champion\"}",
+       "legendFormat": "Only the champion",
+       "range": true
+      },
+      {
+       "refId": "C",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_trial_alerts{raised_by=\"canary\"}",
+       "legendFormat": "Only the new version",
+       "range": true
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "custom": {
+        "drawStyle": "line",
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "showPoints": "never",
+        "axisBorderShow": false,
+        "spanNulls": 60000,
+        "axisSoftMax": 5
+       },
+       "noValue": "no data",
+       "min": 0,
+       "decimals": 0
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#338ced"
           }
          }
         ]
        },
        {
-        "id": "thresholds",
-        "value": {
-         "mode": "absolute",
-         "steps": [
-          {
-           "color": "#fbb315",
-           "value": null
-          },
-          {
-           "color": "#0aac23",
-           "value": 1
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "B"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#e76624"
           }
-         ]
-        }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "C"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#00a888"
+          }
+         }
+        ]
        }
       ]
+     },
+     "options": {
+      "legend": {
+       "showLegend": true,
+       "displayMode": "list",
+       "placement": "bottom",
+       "calcs": [
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "none"
+      }
      }
-    ]
-   },
-   "options": {
-    "colorMode": "value",
-    "graphMode": "none",
-    "textMode": "value_and_name",
-    "orientation": "horizontal",
-    "justifyMode": "auto",
-    "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
+    },
+    {
+     "id": 21,
+     "type": "timeseries",
+     "title": "PR-AUC on the same purchases",
+     "description": "The verdict, but a week late, because that is when labels arrive. It goes on after a trial is over, until the next one starts, to show whether the decision was right. It needs 20 labelled frauds.",
+     "gridPos": {
+      "x": 18,
+      "y": 23,
+      "w": 6,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_trial_pr_auc{role=\"champion\"}",
+       "legendFormat": "Champion, version {{model_version}}",
+       "range": true
+      },
+      {
+       "refId": "B",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_trial_pr_auc{role=\"canary\"}",
+       "legendFormat": "On trial, version {{model_version}}",
+       "range": true
+      }
      ],
-     "fields": "",
-     "values": false
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "custom": {
+        "drawStyle": "line",
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "showPoints": "never",
+        "axisBorderShow": false,
+        "spanNulls": 60000
+       },
+       "noValue": "no data",
+       "min": 0,
+       "max": 1,
+       "decimals": 3
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#338ced"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "B"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#e76624"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "showLegend": true,
+       "displayMode": "list",
+       "placement": "bottom",
+       "calcs": [
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "none"
+      }
+     }
     }
-   }
+   ]
   },
   {
-   "id": 29,
-   "type": "timeseries",
-   "title": "Scored per second",
-   "description": "In real time. The replay speed decides how fast they arrive.",
+   "id": 22,
+   "type": "row",
+   "title": "Have the inputs changed? (needs no labels, so it warns a week earlier)",
+   "collapsed": true,
    "gridPos": {
-    "x": 4,
-    "y": 41,
-    "w": 5,
-    "h": 8
+    "x": 0,
+    "y": 23,
+    "w": 24,
+    "h": 1
    },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
+   "panels": [
     {
-     "refId": "A",
+     "id": 23,
+     "type": "timeseries",
+     "title": "Drift over time (PSI)",
+     "description": "Each line shows the input that moved most in its group. In 90 days without any fault, purchases stayed below 0.05 and scores below 0.1. If amount, category or distance get above 0.06 (dashed line), an incident is opened. Card activity reached 0.65 in December, when people shop more. That is a real change, but not a fault.",
+     "gridPos": {
+      "x": 0,
+      "y": 24,
+      "w": 8,
+      "h": 8
+     },
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum(rate(chaoslab_events_total{outcome=\"scored\"}[$__rate_interval]))",
-     "legendFormat": "Purchases",
-     "range": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 2,
-      "fillOpacity": 10,
-      "showPoints": "never",
-      "axisBorderShow": false,
-      "spanNulls": 60000
-     },
-     "noValue": "no data",
-     "min": 0
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "max(chaoslab_drift_psi{window=\"1d\",feature!=\"score\"})",
+       "legendFormat": "Purchases, last day",
+       "range": true
       },
-      "properties": [
+      {
+       "refId": "B",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_drift_psi{window=\"1d\",feature=\"score\"}",
+       "legendFormat": "Scores of version {{model_version}}, last day",
+       "range": true
+      },
+      {
+       "refId": "C",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "max(chaoslab_drift_psi{window=\"7d\"})",
+       "legendFormat": "Card activity, last 7 days",
+       "range": true
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "custom": {
+        "drawStyle": "line",
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "showPoints": "never",
+        "axisBorderShow": false,
+        "spanNulls": 60000,
+        "thresholdsStyle": {
+         "mode": "dashed"
+        },
+        "axisSoftMax": 0.3
+       },
+       "noValue": "no data",
+       "min": 0,
+       "decimals": 2,
+       "thresholds": {
+        "mode": "absolute",
+        "steps": [
+         {
+          "color": "transparent",
+          "value": null
+         },
+         {
+          "color": "#9c9c9c",
+          "value": 0.06
+         }
+        ]
+       }
+      },
+      "overrides": [
        {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#338ced"
-        }
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#338ced"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "B"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#e76624"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "C"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#00a888"
+          }
+         }
+        ]
        }
       ]
+     },
+     "options": {
+      "legend": {
+       "showLegend": true,
+       "displayMode": "list",
+       "placement": "bottom",
+       "calcs": [
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "none"
+      }
      }
-    ]
-   },
-   "options": {
-    "legend": {
-     "showLegend": false,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": []
     },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
-   }
-  },
-  {
-   "id": 30,
-   "type": "timeseries",
-   "title": "Set aside, per minute",
-   "description": "Broken and out-of-order purchases are kept in rejected_events. Repeats are ignored; a few are normal after a restart. Broken labels stay in Kafka.",
-   "gridPos": {
-    "x": 9,
-    "y": 41,
-    "w": 5,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
     {
-     "refId": "A",
+     "id": 24,
+     "type": "bargauge",
+     "title": "Purchases and scores, 1 day",
+     "description": "The last simulated day compared with the validation data. Every hour of the day keeps its usual weight, so a busier hour alone changes nothing. Green: below 0.06, normal. Amber: up to 0.25, look into it. Red: above 0.25, a big shift. Age and score do not count for incidents, because they also move without a fault. Empty when there are too few purchases to compare.",
+     "gridPos": {
+      "x": 8,
+      "y": 24,
+      "w": 6,
+      "h": 8
+     },
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum(increase(chaoslab_events_total{outcome=\"invalid\"}[1m]))",
-     "legendFormat": "Broken",
-     "range": true
-    },
-    {
-     "refId": "B",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "sum(increase(chaoslab_events_total{outcome=\"out_of_order\"}[1m]))",
-     "legendFormat": "Out of order",
-     "range": true
-    },
-    {
-     "refId": "C",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "sum(increase(chaoslab_events_total{outcome=\"duplicate\"}[1m]))",
-     "legendFormat": "Sent twice",
-     "range": true
-    },
-    {
-     "refId": "D",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "sum(increase(chaoslab_labels_total{outcome=\"invalid\"}[1m]))",
-     "legendFormat": "Broken labels",
-     "range": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 2,
-      "fillOpacity": 0,
-      "showPoints": "never",
-      "axisBorderShow": false,
-      "spanNulls": 60000,
-      "axisSoftMax": 5
-     },
-     "noValue": "no data",
-     "min": 0,
-     "decimals": 0
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
-      },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#338ced"
-        }
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sort_desc(chaoslab_drift_psi{window=\"1d\"})",
+       "legendFormat": "{{feature}}",
+       "instant": true,
+       "range": false
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "decimals": 2,
+       "min": 0,
+       "max": 0.5,
+       "noValue": "no data",
+       "color": {
+        "mode": "thresholds"
+       },
+       "thresholds": {
+        "mode": "absolute",
+        "steps": [
+         {
+          "color": "#0aac23",
+          "value": null
+         },
+         {
+          "color": "#fbb315",
+          "value": 0.06
+         },
+         {
+          "color": "#dc3c3d",
+          "value": 0.25
+         }
+        ]
        }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "B"
       },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#e76624"
-        }
-       }
-      ]
+      "overrides": []
      },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "C"
+     "options": {
+      "orientation": "horizontal",
+      "displayMode": "basic",
+      "valueMode": "color",
+      "showUnfilled": true,
+      "sizing": "manual",
+      "minVizHeight": 14,
+      "maxVizHeight": 18,
+      "namePlacement": "left",
+      "reduceOptions": {
+       "calcs": [
+        "lastNotNull"
+       ],
+       "fields": "",
+       "values": false
       },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#00a888"
-        }
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "D"
+      "legend": {
+       "showLegend": false
       },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#d28e05"
-        }
+      "text": {
+       "titleSize": 12,
+       "valueSize": 13
+      }
+     },
+     "transformations": [
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "distance_from_home_km",
+        "renamePattern": "distance"
        }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "legend": {
-     "showLegend": true,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": []
-    },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
-   }
-  },
-  {
-   "id": 31,
-   "type": "timeseries",
-   "title": "Scoring delay",
-   "description": "From being sent to a stored prediction, so a Kafka outage counts as waiting. Anything above 30 minutes shows as 30 minutes.",
-   "gridPos": {
-    "x": 14,
-    "y": 41,
-    "w": 5,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "histogram_quantile(0.5, sum by (le) (rate(chaoslab_delay_seconds_bucket[$__rate_interval])))",
-     "legendFormat": "Half within",
-     "range": true
-    },
-    {
-     "refId": "B",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(chaoslab_delay_seconds_bucket[$__rate_interval])))",
-     "legendFormat": "95% within",
-     "range": true
-    },
-    {
-     "refId": "C",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prometheus"
-     },
-     "expr": "histogram_quantile(0.99, sum by (le) (rate(chaoslab_delay_seconds_bucket[$__rate_interval])))",
-     "legendFormat": "99% within",
-     "range": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "s",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 2,
-      "fillOpacity": 0,
-      "showPoints": "never",
-      "axisBorderShow": false,
-      "spanNulls": 60000
-     },
-     "noValue": "no data",
-     "min": 0
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
       },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#84b9f3"
-        }
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "amount_vs_card_avg",
+        "renamePattern": "amount vs usual"
        }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "B"
       },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#338ced"
-        }
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "hours_since_last",
+        "renamePattern": "time since last"
        }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "C"
       },
-      "properties": [
-       {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#1b64be"
-        }
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "is_weekend",
+        "renamePattern": "weekend"
        }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "legend": {
-     "showLegend": true,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": [
-      "lastNotNull"
+      },
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "^(.*)_(.*)$",
+        "renamePattern": "$1 $2"
+       }
+      }
      ]
     },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "none"
-    },
-    "timezone": [
-     "browser"
-    ]
-   }
-  },
-  {
-   "id": 32,
-   "type": "timeseries",
-   "title": "Waiting in Kafka",
-   "description": "Arrived but not scored yet. If this keeps rising, the worker cannot keep up.",
-   "gridPos": {
-    "x": 19,
-    "y": 41,
-    "w": 5,
-    "h": 8
-   },
-   "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
-   },
-   "targets": [
     {
-     "refId": "A",
+     "id": 25,
+     "type": "bargauge",
+     "title": "Card activity, 7 days",
+     "description": "How often cards are used. This follows the weekday and the season, so it has no limit of its own.",
+     "gridPos": {
+      "x": 14,
+      "y": 24,
+      "w": 6,
+      "h": 8
+     },
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum(redpanda_kafka_max_offset{redpanda_topic=\"transactions\"}) - (sum(last_over_time(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"transactions\",redpanda_group=\"transactions-worker\"}[5m])) or vector(0))",
-     "legendFormat": "Waiting",
-     "range": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "none",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 2,
-      "fillOpacity": 10,
-      "showPoints": "never",
-      "axisBorderShow": false,
-      "spanNulls": 60000
-     },
-     "noValue": "no data",
-     "min": 0,
-     "decimals": 0
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byFrameRefID",
-       "options": "A"
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sort_desc(chaoslab_drift_psi{window=\"7d\"})",
+       "legendFormat": "{{feature}}",
+       "instant": true,
+       "range": false
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "decimals": 2,
+       "min": 0,
+       "max": 1,
+       "noValue": "no data",
+       "color": {
+        "mode": "thresholds"
+       },
+       "thresholds": {
+        "mode": "absolute",
+        "steps": [
+         {
+          "color": "#338ced",
+          "value": null
+         }
+        ]
+       }
       },
-      "properties": [
+      "overrides": []
+     },
+     "options": {
+      "orientation": "horizontal",
+      "displayMode": "basic",
+      "valueMode": "text",
+      "showUnfilled": true,
+      "sizing": "manual",
+      "minVizHeight": 14,
+      "maxVizHeight": 18,
+      "namePlacement": "left",
+      "reduceOptions": {
+       "calcs": [
+        "lastNotNull"
+       ],
+       "fields": "",
+       "values": false
+      },
+      "legend": {
+       "showLegend": false
+      },
+      "text": {
+       "titleSize": 12,
+       "valueSize": 13
+      }
+     },
+     "transformations": [
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "distance_from_home_km",
+        "renamePattern": "distance"
+       }
+      },
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "amount_vs_card_avg",
+        "renamePattern": "amount vs usual"
+       }
+      },
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "hours_since_last",
+        "renamePattern": "time since last"
+       }
+      },
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "is_weekend",
+        "renamePattern": "weekend"
+       }
+      },
+      {
+       "id": "renameByRegex",
+       "options": {
+        "regex": "^(.*)_(.*)$",
+        "renamePattern": "$1 $2"
+       }
+      }
+     ]
+    },
+    {
+     "id": 26,
+     "type": "stat",
+     "title": "Contradictions",
+     "description": "All four should be 0. The first is the share of the last simulated day's purchases whose input 'hour' does not match their time. The others count messages in the last real minute. A time is wrong if it is more than 30 minutes away from when the message was sent. A few are normal right after the replay restarts.",
+     "gridPos": {
+      "x": 20,
+      "y": 24,
+      "w": 4,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_wrong_hour_share",
+       "legendFormat": "Scored with a wrong hour",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "B",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(increase(chaoslab_wrong_time_total{topic=\"transactions\"}[1m]))",
+       "legendFormat": "Purchases with a wrong time",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "C",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(increase(chaoslab_wrong_time_total{topic=\"labels\"}[1m]))",
+       "legendFormat": "Labels with a wrong time",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "D",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(increase(chaoslab_labels_total{outcome=\"corrected\"}[1m]))",
+       "legendFormat": "Labels corrected later",
+       "instant": true,
+       "range": false
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "locale",
+       "decimals": 0,
+       "noValue": "no data",
+       "color": {
+        "mode": "thresholds"
+       },
+       "thresholds": {
+        "mode": "absolute",
+        "steps": [
+         {
+          "color": "text",
+          "value": null
+         },
+         {
+          "color": "#fbb315",
+          "value": 0.001
+         }
+        ]
+       }
+      },
+      "overrides": [
        {
-        "id": "color",
-        "value": {
-         "mode": "fixed",
-         "fixedColor": "#338ced"
-        }
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "unit",
+          "value": "percentunit"
+         },
+         {
+          "id": "decimals",
+          "value": 1
+         }
+        ]
        }
       ]
+     },
+     "options": {
+      "colorMode": "value",
+      "graphMode": "none",
+      "textMode": "value_and_name",
+      "orientation": "horizontal",
+      "justifyMode": "auto",
+      "reduceOptions": {
+       "calcs": [
+        "lastNotNull"
+       ],
+       "fields": "",
+       "values": false
+      }
      }
-    ]
+    }
+   ]
+  },
+  {
+   "id": 27,
+   "type": "row",
+   "title": "Is the service healthy?",
+   "collapsed": true,
+   "gridPos": {
+    "x": 0,
+    "y": 24,
+    "w": 24,
+    "h": 1
    },
-   "options": {
-    "legend": {
-     "showLegend": false,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": []
+   "panels": [
+    {
+     "id": 28,
+     "type": "stat",
+     "title": "Services",
+     "description": "Whether Prometheus can reach each service, and whether the replay has sent something in the last minute. With several workers, one that hangs counts as down. The replay ends when all 90 days are through. After a restart of Docker, let it go on with: docker compose start replay",
+     "gridPos": {
+      "x": 0,
+      "y": 25,
+      "w": 4,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "min(up{job=\"worker\"}) or vector(0)",
+       "legendFormat": "Worker",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "B",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "min(up{job=\"monitor\"}) or vector(0)",
+       "legendFormat": "Monitor",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "C",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "min(up{job=\"recovery\"}) or vector(0)",
+       "legendFormat": "Recovery",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "D",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "min(up{job=\"api\"}) or vector(0)",
+       "legendFormat": "API",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "F",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "min(up{job=\"redpanda\"}) or vector(0)",
+       "legendFormat": "Kafka",
+       "instant": true,
+       "range": false
+      },
+      {
+       "refId": "E",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "chaoslab_replay_silent_seconds < bool 60",
+       "legendFormat": "Replay",
+       "instant": true,
+       "range": false
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "color": {
+        "mode": "thresholds"
+       },
+       "thresholds": {
+        "mode": "absolute",
+        "steps": [
+         {
+          "color": "#dc3c3d",
+          "value": null
+         },
+         {
+          "color": "#0aac23",
+          "value": 1
+         }
+        ]
+       },
+       "mappings": [
+        {
+         "type": "value",
+         "options": {
+          "0": {
+           "text": "Down"
+          },
+          "1": {
+           "text": "Up"
+          }
+         }
+        }
+       ]
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "E"
+        },
+        "properties": [
+         {
+          "id": "mappings",
+          "value": [
+           {
+            "type": "value",
+            "options": {
+             "0": {
+              "text": "Stopped"
+             },
+             "1": {
+              "text": "Running"
+             }
+            }
+           }
+          ]
+         },
+         {
+          "id": "thresholds",
+          "value": {
+           "mode": "absolute",
+           "steps": [
+            {
+             "color": "#fbb315",
+             "value": null
+            },
+            {
+             "color": "#0aac23",
+             "value": 1
+            }
+           ]
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "colorMode": "value",
+      "graphMode": "none",
+      "textMode": "value_and_name",
+      "orientation": "horizontal",
+      "justifyMode": "auto",
+      "reduceOptions": {
+       "calcs": [
+        "lastNotNull"
+       ],
+       "fields": "",
+       "values": false
+      }
+     }
     },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "none"
+    {
+     "id": 29,
+     "type": "timeseries",
+     "title": "Scored per second",
+     "description": "In real time. The replay speed decides how fast they arrive.",
+     "gridPos": {
+      "x": 4,
+      "y": 25,
+      "w": 5,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(rate(chaoslab_events_total{outcome=\"scored\"}[$__rate_interval]))",
+       "legendFormat": "Purchases",
+       "range": true
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "custom": {
+        "drawStyle": "line",
+        "lineWidth": 2,
+        "fillOpacity": 10,
+        "showPoints": "never",
+        "axisBorderShow": false,
+        "spanNulls": 60000
+       },
+       "noValue": "no data",
+       "min": 0
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#338ced"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "showLegend": false,
+       "displayMode": "list",
+       "placement": "bottom",
+       "calcs": []
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "none"
+      }
+     }
     },
-    "timezone": [
-     "browser"
-    ]
-   }
+    {
+     "id": 30,
+     "type": "timeseries",
+     "title": "Set aside, per minute",
+     "description": "Broken and out-of-order purchases are kept in rejected_events. Repeats are ignored; a few are normal after a restart. Broken labels stay in Kafka.",
+     "gridPos": {
+      "x": 9,
+      "y": 25,
+      "w": 5,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(increase(chaoslab_events_total{outcome=\"invalid\"}[1m]))",
+       "legendFormat": "Broken",
+       "range": true
+      },
+      {
+       "refId": "B",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(increase(chaoslab_events_total{outcome=\"out_of_order\"}[1m]))",
+       "legendFormat": "Out of order",
+       "range": true
+      },
+      {
+       "refId": "C",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(increase(chaoslab_events_total{outcome=\"duplicate\"}[1m]))",
+       "legendFormat": "Sent twice",
+       "range": true
+      },
+      {
+       "refId": "D",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(increase(chaoslab_labels_total{outcome=\"invalid\"}[1m]))",
+       "legendFormat": "Broken labels",
+       "range": true
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "custom": {
+        "drawStyle": "line",
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "showPoints": "never",
+        "axisBorderShow": false,
+        "spanNulls": 60000,
+        "axisSoftMax": 5
+       },
+       "noValue": "no data",
+       "min": 0,
+       "decimals": 0
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#338ced"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "B"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#e76624"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "C"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#00a888"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "D"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#d28e05"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "showLegend": true,
+       "displayMode": "list",
+       "placement": "bottom",
+       "calcs": []
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "none"
+      }
+     }
+    },
+    {
+     "id": 31,
+     "type": "timeseries",
+     "title": "Scoring delay",
+     "description": "From being sent to a stored prediction, so a Kafka outage counts as waiting. Anything above 30 minutes shows as 30 minutes.",
+     "gridPos": {
+      "x": 14,
+      "y": 25,
+      "w": 5,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "histogram_quantile(0.5, sum by (le) (rate(chaoslab_delay_seconds_bucket[$__rate_interval])))",
+       "legendFormat": "Half within",
+       "range": true
+      },
+      {
+       "refId": "B",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "histogram_quantile(0.95, sum by (le) (rate(chaoslab_delay_seconds_bucket[$__rate_interval])))",
+       "legendFormat": "95% within",
+       "range": true
+      },
+      {
+       "refId": "C",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(chaoslab_delay_seconds_bucket[$__rate_interval])))",
+       "legendFormat": "99% within",
+       "range": true
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "s",
+       "custom": {
+        "drawStyle": "line",
+        "lineWidth": 2,
+        "fillOpacity": 0,
+        "showPoints": "never",
+        "axisBorderShow": false,
+        "spanNulls": 60000
+       },
+       "noValue": "no data",
+       "min": 0
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#84b9f3"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "B"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#338ced"
+          }
+         }
+        ]
+       },
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "C"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#1b64be"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "showLegend": true,
+       "displayMode": "list",
+       "placement": "bottom",
+       "calcs": [
+        "lastNotNull"
+       ]
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "none"
+      }
+     }
+    },
+    {
+     "id": 32,
+     "type": "timeseries",
+     "title": "Waiting in Kafka",
+     "description": "Arrived but not scored yet. If this keeps rising, the worker cannot keep up.",
+     "gridPos": {
+      "x": 19,
+      "y": 25,
+      "w": 5,
+      "h": 8
+     },
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "targets": [
+      {
+       "refId": "A",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+       },
+       "expr": "sum(redpanda_kafka_max_offset{redpanda_topic=\"transactions\"}) - (sum(last_over_time(redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"transactions\",redpanda_group=\"transactions-worker\"}[5m])) or vector(0))",
+       "legendFormat": "Waiting",
+       "range": true
+      }
+     ],
+     "fieldConfig": {
+      "defaults": {
+       "unit": "none",
+       "custom": {
+        "drawStyle": "line",
+        "lineWidth": 2,
+        "fillOpacity": 10,
+        "showPoints": "never",
+        "axisBorderShow": false,
+        "spanNulls": 60000
+       },
+       "noValue": "no data",
+       "min": 0,
+       "decimals": 0
+      },
+      "overrides": [
+       {
+        "matcher": {
+         "id": "byFrameRefID",
+         "options": "A"
+        },
+        "properties": [
+         {
+          "id": "color",
+          "value": {
+           "mode": "fixed",
+           "fixedColor": "#338ced"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "options": {
+      "legend": {
+       "showLegend": false,
+       "displayMode": "list",
+       "placement": "bottom",
+       "calcs": []
+      },
+      "tooltip": {
+       "mode": "multi",
+       "sort": "none"
+      }
+     }
+    }
+   ]
+  }
+ ],
+ "links": [
+  {
+   "type": "link",
+   "title": "Control room: is all well?",
+   "url": "http://localhost:8000",
+   "icon": "external link",
+   "targetBlank": false
   }
  ]
 }

@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 import psycopg
 from psycopg import sql
-from psycopg.rows import class_row
+from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
 from chaoslab import settings
@@ -152,6 +152,22 @@ class Incidents:
             if alone and not self._connection.closed:
                 self._connection.execute("SELECT pg_advisory_unlock(2)")
 
+    def close(self) -> None:
+        self._connection.close()
+
+    def investigation(self, number: int) -> dict | None:
+        """The first answer of an AI about this incident, whatever it is worth."""
+        with self._connection.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(
+                "SELECT * FROM investigations WHERE incident_id = %s ORDER BY made_at LIMIT 1", [number]
+            ).fetchone()
+
+    def waited_for(self, number: int) -> float:
+        """Real seconds since the incident was opened."""
+        return self._connection.execute(
+            "SELECT extract(epoch FROM now() - opened_really)::float FROM incidents WHERE id = %s", [number]
+        ).fetchone()[0]
+
     def answered_by_rules(self, after: datetime) -> tuple[datetime | None, int, int]:
         """Since when simple rules have answered broken purchases, and how many since then were answered
         and how many were not."""
@@ -186,7 +202,7 @@ def decide(incidents: Incidents, number: int, action: str) -> None:
 def describe(incident: Incident) -> str:
     """One line for people."""
     what = f"{incident.alarm} {incident.subject}".strip()
-    took = f" after {_hours(incident.eased_at - incident.opened_at)}" if incident.eased_at else ""
+    took = f" after {how_long(incident.eased_at - incident.opened_at)}" if incident.eased_at else ""
     still = f", closed {incident.closed_at:%m-%d %H:%M}" if incident.closed_at else ", still open"
     notes = [incident.note] if incident.note else []
     if incident.state == "waiting for labels" and "frauds" in incident.retraining:
@@ -196,7 +212,7 @@ def describe(incident: Incident) -> str:
             f"  {incident.action or '?':16}  {incident.outcome or incident.state}{took}{still}{note}")
 
 
-def _hours(duration: timedelta) -> str:
+def how_long(duration: timedelta) -> str:
     hours = duration.total_seconds() / 3600
     return f"{hours:.0f} h" if hours < 48 else f"{hours / 24:.0f} days"
 

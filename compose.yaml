@@ -202,12 +202,14 @@ configs:
     #    offsets, which look like lost purchases to the worker.
     # 3. Keep going until 1 GB of disk space is left. The default of 5 GB is meant for servers.
     # 4. Send no usage data to the makers of Redpanda.
+    # 5. Give a new reader its partitions at once, instead of waiting three seconds for others.
     # Redpanda reads this only when it starts for the first time, on an empty volume.
     content: |
       write_caching_default: "false"
       enable_transactions: false
       storage_min_free_bytes: 1073741824
       enable_metrics_reporter: false
+      group_initial_rebalance_delay: 0
 
 networks:
   default:

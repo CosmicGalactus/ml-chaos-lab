@@ -3,6 +3,7 @@ import os
 import shutil
 import socket
 import uuid
+from datetime import datetime, timedelta
 
 import pandas as pd
 import psycopg
@@ -10,6 +11,7 @@ import pytest
 import redis
 import yaml
 from confluent_kafka.admin import AdminClient
+from test_rules import HEALTHY
 
 from chaoslab.config import load_config
 from chaoslab.data.load import load_raw
@@ -17,6 +19,9 @@ from chaoslab.data.prepare import prepare
 from chaoslab.data.sample import write_sample
 from chaoslab.data.validate import clean
 from chaoslab.features.card import build_features
+from chaoslab.recovery.incidents import Incidents
+from chaoslab.recovery.recover import Recovery
+from chaoslab.serving.bundle import Bundle
 from chaoslab.serving.card_store import CardStore
 from chaoslab.serving.database import Database
 from chaoslab.serving.export import build
@@ -27,6 +32,11 @@ from chaoslab.stream import Topics, create_topic
 from chaoslab.training.train import train
 
 KAFKA = "127.0.0.1:19092"
+
+# For a platform whose numbers are made up, one round every two hours.
+START = datetime(2020, 11, 1)
+MODEL = Bundle({"model": "fraud-unit", "version": "1", "run_id": "a"}, {}, b"")
+NORMAL = {**HEALTHY, "canary": None, "alert_share[1]": 0.009, "expected_alert_share[1]": 0.008}
 
 
 @pytest.fixture
@@ -207,3 +217,53 @@ def topics():
     admin = AdminClient({"bootstrap.servers": KAFKA})
     for deleted in admin.delete_topics(list(topics)).values():
         deleted.result(10)
+
+
+class Platform:
+    """A platform without a worker and a monitor. It says itself what they would have measured."""
+
+    def __init__(self, url, database, releases):
+        self.url, self.database, self.releases = url, database, releases
+        self.incidents, self.now = Incidents(url), START
+        self.restart()
+
+    def restart(self, **options):
+        self.recovery = Recovery(self.url, **options)
+
+    def measure(self, hours=2.0, without=(), **more):
+        """One more round, that recovery has not seen yet. What runs is taken from the release log."""
+        self.now += timedelta(hours=hours)
+        release = self.releases.newest()
+        numbers = {**NORMAL, "champion": release.champion, "canary": release.canary, **more}
+        self.database.save_round(self.now, {k: v for k, v in numbers.items() if k not in without})
+        return self.now
+
+    def look(self, hours=2.0, **more):
+        now = self.measure(hours, **more)
+        self.recovery.step()
+        return now
+
+    def look_for(self, days, **more):
+        for _ in range(round(days * 12)):
+            self.look(**more)
+
+    def newest(self):
+        return self.incidents.all()[-1]
+
+    def is_quiet(self):
+        return not self.incidents.all(only_open=True)
+
+    def log(self):
+        return [(r.action, r.version, r.reason) for r in self.releases.history()]
+
+
+@pytest.fixture
+def platform(database_url, database, releases):
+    releases.start(MODEL)
+    return Platform(database_url, database, releases)
+
+
+@pytest.fixture
+def trial(platform):
+    platform.releases.canary(as_version(MODEL, "2"), 0.1)
+    return platform

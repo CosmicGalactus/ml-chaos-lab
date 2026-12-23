@@ -48,11 +48,9 @@ def canary(releases: Releases, config: dict, share: float, version: str | None =
     if chosen is None:
         raise RefusedError(f"No version of {name} has the alias 'candidate'. Train one first")
     try:
-        tags = client.get_model_version(name, chosen).tags
+        client.get_model_version(name, chosen)
     except MlflowException as error:
         raise RefusedError(f"MLflow knows no version {chosen} of {name}") from error
-    if version is None and "rolled_back" in tags:
-        raise RefusedError(f"Version {chosen} was rolled back. To try it again, use --version")
     bundle = build(config, chosen)
     Scorer.open(bundle)  # a model that cannot even score here is not worth trying
     return releases.canary(bundle, share, by_name=version is not None, after=before.id)

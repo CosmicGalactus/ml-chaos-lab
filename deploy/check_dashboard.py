@@ -36,6 +36,7 @@ def main() -> None:
     parser.add_argument("--skip", action="append", default=[], help="leave out queries with this text")
     skip, failed = parser.parse_args().skip, 0
     panels = json.loads(DASHBOARD.read_text())["panels"]
+    panels += [panel for row in panels for panel in row.get("panels", [])]  # those in folded rows
     queries = {(p["title"], ever(t["expr"])) for p in panels for t in p.get("targets", [])}
     # A service that keeps crashing is up for a moment after every start, so it must have been up
     # every time Prometheus looked. It looks every 5 seconds, but not at all while a container is gone.

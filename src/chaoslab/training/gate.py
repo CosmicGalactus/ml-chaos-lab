@@ -2,7 +2,8 @@
 
 Both score the same purchases, the newest ones with a label, and the new model has not learned from them.
 What it takes to pass was fixed beforehand, from models that were retrained offline: on healthy days, where
-there is nothing to gain, the best of 7 was better by 0.004. Under drift, the worst of 12 by 0.049.
+there is nothing to gain, none of 24 was better by more than 0.005. Under medium drift, the worst was better by
+0.049. After weak drift the gain can be smaller, and then a good model may be refused.
 """
 
 import time

@@ -47,8 +47,7 @@ def results(faults: list[dict], incidents: list[Incident]) -> list[dict]:
 
 
 def _result(fault: dict, faults: list[dict], incidents: list[Incident]) -> dict:
-    next_start = min((other["start"] for other in faults if other["start"] > fault["start"]), default=datetime.max)
-    caused = [i for i in incidents if _belongs(i, fault) and i.opened_at < next_start]
+    caused = caused_by(fault, faults, incidents)
     found = {
         "id": fault["id"], **fault["fault"], "data": fault["data"], "speed": fault["speed"],
         "noticed_after_hours": None, "cause": None, "right_cause": False, "action": None,
@@ -56,7 +55,7 @@ def _result(fault: dict, faults: list[dict], incidents: list[Incident]) -> dict:
         "eased_after_hours": None, "decided_by": None, "decided_after_seconds": None,
         "other_incidents": max(len(caused) - 1, 0),
     }
-    if _is_too_close(fault, faults, incidents):
+    if is_too_close(fault, faults, incidents):
         return found | {"outcome": "too close to another fault"}
     if not caused:
         return found
@@ -71,7 +70,12 @@ def _result(fault: dict, faults: list[dict], incidents: list[Incident]) -> dict:
     }
 
 
-def _is_too_close(fault: dict, faults: list[dict], incidents: list[Incident]) -> bool:
+def caused_by(fault: dict, faults: list[dict], incidents: list[Incident]) -> list[Incident]:
+    next_start = min((other["start"] for other in faults if other["start"] > fault["start"]), default=datetime.max)
+    return [i for i in incidents if _belongs(i, fault) and i.opened_at < next_start]
+
+
+def is_too_close(fault: dict, faults: list[dict], incidents: list[Incident]) -> bool:
     """Then nobody can say which incident belongs to which fault. And while an incident is open, the same
     alarm does not open another one."""
     start = fault["start"]

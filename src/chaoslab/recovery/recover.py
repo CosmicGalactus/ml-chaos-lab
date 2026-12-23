@@ -16,8 +16,10 @@ from datetime import datetime, timedelta
 from prometheus_client import REGISTRY, start_http_server
 from prometheus_client.core import GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
+from pydantic import ValidationError
 
 from chaoslab import settings
+from chaoslab.investigator.answer import WAITS_FOR, Answer, Step, as_diagnosis, check
 from chaoslab.recovery.incidents import A_HUMAN, Incident, Incidents, Round, describe
 from chaoslab.recovery.policy import CALL_A_HUMAN, objection
 from chaoslab.recovery.rules import MIN_BROKEN, Diagnosis, diagnose, judge
@@ -49,10 +51,11 @@ log = logging.getLogger("recovery")
 class Recovery:
     def __init__(
         self, url: str, automatic: bool = True,
-        diagnose: Callable[[dict, str, str], Diagnosis] = diagnose, name: str = "rules",
+        diagnose: Callable[[dict, str, str], Diagnosis] = diagnose, name: str = "rules", ask_ai: bool = False,
     ) -> None:
+        """With `ask_ai`, it waits for the answer of the investigator, and `diagnose` is not used."""
         self.incidents, self.releases = Incidents(url), Releases(url)
-        self._automatic, self._diagnose, self._name = automatic, diagnose, name
+        self._automatic, self._diagnose, self._name, self._ask_ai = automatic, diagnose, name, ask_ai
         self._seen = None
 
     def step(self) -> bool:
@@ -65,7 +68,9 @@ class Recovery:
                 self.incidents.open(alarm, subject, now)
         for incident in self.incidents.all(only_open=True):
             self._handle(incident, now)
-        self._seen = now.id
+        # While an answer is still missing, it looks at the same round again, to listen for it every second.
+        undecided = any(incident.action is None for incident in self.incidents.all(only_open=True))
+        self._seen = None if undecided else now.id
         return True
 
     def _is_news(self, alarm: str, subject: str, now: Round) -> bool:
@@ -80,8 +85,10 @@ class Recovery:
     def _handle(self, incident: Incident, now: Round) -> None:
         before = incident
         if incident.action is None:
-            incident = self._decide(incident)
-        if incident.acted_at is None:
+            incident = self._listen(incident) if self._ask_ai else self._decide(incident)
+        if incident.action is None:
+            pass  # the investigator is still looking
+        elif incident.acted_at is None:
             incident = self._act(incident, now)
         elif incident.outcome is None:
             incident = self._check(incident, now)
@@ -99,6 +106,34 @@ class Recovery:
         return self.incidents.change(
             incident.id, cause=found.cause, action=CALL_A_HUMAN if problem else found.action,
             evidence=[list(evidence) for evidence in found.evidence], note=problem or "", decided_by=self._name,
+        )
+
+    def _listen(self, incident: Incident) -> Incident:
+        """Take the answer of the AI, if it stands every check. Otherwise a human has to decide."""
+        found = self.incidents.investigation(incident.id)
+        if found is None:
+            if self.incidents.waited_for(incident.id) < WAITS_FOR:
+                return incident
+            return self.incidents.change(
+                incident.id, action=CALL_A_HUMAN, decided_by="nobody",
+                note=f"the investigator has not answered within {WAITS_FOR} seconds",
+            )
+        if found["answer"] is None:
+            return self.incidents.change(
+                incident.id, action=CALL_A_HUMAN, decided_by=found["investigator"], note=found["problem"]
+            )
+        try:
+            answer, steps = Answer.model_validate(found["answer"]), [Step(**step) for step in found["steps"]]
+        except (ValidationError, TypeError):
+            return self.incidents.change(
+                incident.id, action=CALL_A_HUMAN, decided_by=found["investigator"], note="the answer cannot be read"
+            )
+        numbers = self.incidents.round(incident.round_id).numbers
+        problem = check(answer, steps, numbers, incident.subject, self._automatic)
+        return self.incidents.change(
+            incident.id, cause=answer.cause, action=CALL_A_HUMAN if problem else answer.action,
+            evidence=[list(evidence) for evidence in as_diagnosis(answer).evidence],
+            note=problem or "", decided_by=found["investigator"],
         )
 
     def _act(self, incident: Incident, now: Round) -> Incident:
@@ -123,7 +158,7 @@ class Recovery:
         if training.get("state") == "refused":
             if training.get("passed"):  # it was better, but it did not work
                 return self._call_a_human(incident, now, training["reason"])
-            alerts = _alerts(now.numbers, now.numbers["champion"])
+            alerts = alerts_vs_usual(now.numbers, now.numbers["champion"])
             if alerts and alerts > STILL_NORMAL:
                 why = f"a new model was no better, but there are {alerts:.1f} times as many alerts as usual"
                 return self._call_a_human(incident, now, why)
@@ -156,8 +191,10 @@ class Recovery:
             first, answered, unanswered = self.incidents.answered_by_rules(incident.acted_at)
             if answered > 9 * unanswered:
                 return self.incidents.change(incident.id, outcome="bridged", eased_at=first)
-            if unanswered and late >= HELPS_WITHIN:
-                return self._call_a_human(incident, now, "too little is left of these purchases for the rules")
+            if late >= HELPS_WITHIN and _evidence(incident, now.numbers):  # otherwise it was over by itself
+                return self._call_a_human(
+                    incident, now, "too little is left of these purchases for the rules" if unanswered
+                    else "there was nothing for the simple rules to answer")
         if incident.action == "retrain":
             return self._check_new_model(incident, now, late)
         return incident
@@ -165,7 +202,7 @@ class Recovery:
     def _check_again(self, incident: Incident, now: Round) -> Incident:
         """These two leave the cause as it is, so it can still get worse."""
         if incident.outcome == "nothing to do":
-            alerts = _alerts(now.numbers, now.numbers["champion"])
+            alerts = alerts_vs_usual(now.numbers, now.numbers["champion"])
             if alerts and alerts > FLOOD:  # for days on end, healthy ones reach three times
                 return self._call_a_human(incident, now, f"there are {alerts:.1f} times as many alerts as usual by now")
         elif now.at - incident.eased_at >= HELPS_WITHIN:
@@ -178,7 +215,7 @@ class Recovery:
         version = incident.retraining.get("version")
         if self.releases.newest().champion != version:
             return self._call_a_human(incident, now, f"the new version {version} does not run any more")
-        alerts = _alerts(now.numbers, version) if late >= DAY else None  # after a whole day of its own
+        alerts = alerts_vs_usual(now.numbers, version) if late >= DAY else None  # after a whole day of its own
         if alerts and alerts > FLOOD:
             why = f"version {version} raised {alerts:.1f} times as many alerts as expected"
             try:
@@ -246,7 +283,7 @@ def _evidence(incident: Incident, numbers: dict) -> list | None:
     return judge(numbers).get((incident.alarm, incident.subject))
 
 
-def _alerts(numbers: dict, version: str) -> float | None:
+def alerts_vs_usual(numbers: dict, version: str) -> float | None:
     """How many times as many as expected. None if nobody knows."""
     share, expected = (numbers.get(f"{name}[{version}]") for name in ("alert_share", "expected_alert_share"))
     return share / expected if share is not None and expected else None
@@ -281,10 +318,12 @@ class Overview(Collector):
 def main() -> None:
     """Run until stopped. Any failure ends the process, and Docker starts it again."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    recovery, overview = Recovery(settings.DATABASE_URL, settings.AUTOMATIC_RECOVERY), Overview()
+    ask_ai = settings.DIAGNOSIS == "ai"
+    recovery, overview = Recovery(settings.DATABASE_URL, settings.AUTOMATIC_RECOVERY, ask_ai=ask_ai), Overview()
     REGISTRY.register(overview)
     start_http_server(settings.RECOVERY_METRICS_PORT, settings.METRICS_HOST)
     log.info("automatic recovery is %s", "on" if settings.AUTOMATIC_RECOVERY else "off")
+    log.info("the diagnosis comes from %s", "the investigator" if ask_ai else "simple rules")
     while True:
         recovery.step()
         overview.update(recovery.incidents.all())

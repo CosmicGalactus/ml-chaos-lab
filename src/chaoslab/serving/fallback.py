@@ -9,9 +9,9 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Annotated, NamedTuple
 
-from pydantic import BaseModel, Field, NaiveDatetime, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
-from chaoslab.serving.schema import Text
+from chaoslab.serving.schema import Text, Time
 
 # Fraud comes in bursts on one card.
 SUSPICIOUS_FOR = timedelta(days=1)
@@ -26,7 +26,7 @@ class Remains(BaseModel):
 
     txn_id: Text
     # Far outside, simple sums with days would fail.
-    ts: Annotated[NaiveDatetime, Field(gt=datetime(1900, 1, 1), lt=datetime(2200, 1, 1))]
+    ts: Annotated[Time, Field(gt=datetime(1900, 1, 1), lt=datetime(2200, 1, 1))]
     card: Text
     category: Text
 

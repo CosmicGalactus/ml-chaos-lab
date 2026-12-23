@@ -112,6 +112,20 @@ CREATE TABLE IF NOT EXISTS incidents (
     decided_really  timestamptz
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_incident ON incidents (alarm, subject) WHERE closed_at IS NULL;
+
+-- What an AI said about an incident. Whether anyone listens to it is up to the recovery program.
+CREATE TABLE IF NOT EXISTS investigations (
+    incident_id     integer NOT NULL REFERENCES incidents,
+    investigator    text NOT NULL,         -- the model
+    answer          jsonb,                 -- empty if there was none that could be read
+    problem         text NOT NULL,         -- why there is no answer
+    steps           jsonb NOT NULL,        -- every look it took, and what it saw
+    tokens          jsonb NOT NULL,
+    dollars         double precision NOT NULL,
+    seconds         double precision NOT NULL,
+    made_at         timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (incident_id, investigator)
+);
 """
 
 

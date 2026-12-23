@@ -31,7 +31,15 @@ def _is_written_as_a_date(value: object) -> object:
     return value
 
 
+def _is_written_as_a_time(value: object) -> object:
+    if not re.match(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d", str(value)):  # a date alone would count as midnight
+        raise ValueError("a time looks like 2021-01-05T23:15:00")
+    return value
+
+
 Birthday = Annotated[date, BeforeValidator(_is_written_as_a_date)]
+# Without a zone, like the training data. The hour is an input of the model, so it must not be made up.
+Time = Annotated[NaiveDatetime, BeforeValidator(_is_written_as_a_time)]
 
 
 class Transaction(BaseModel):
@@ -43,7 +51,7 @@ class Transaction(BaseModel):
     }]})
 
     txn_id: Text
-    ts: NaiveDatetime  # local time without a zone, like the training data
+    ts: Time
     card: Text
     amount: Amount
     category: Text
@@ -75,4 +83,4 @@ class Label(BaseModel):
 
     txn_id: Text
     is_fraud: Annotated[bool, Field(strict=True)]
-    ts: NaiveDatetime  # when it became known, not when the purchase was made
+    ts: Time  # when it became known, not when the purchase was made

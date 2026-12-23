@@ -217,3 +217,15 @@ def test_it_says_whether_the_new_version_really_works(worker, bundle, releases, 
     worker.process([event(1)])
     with pytest.raises(command.NotWorkingError, match="rollback 4"):
         command.watch(database_url, broken, seconds=0)
+
+
+def test_a_trial_does_not_begin_if_someone_else_releases_meanwhile(releases, worker, lab, bundle, monkeypatch):
+    opened = Scorer.open
+
+    def slowly(found):
+        releases.rollback("9", "someone else")
+        return opened(found)
+
+    monkeypatch.setattr(Scorer, "open", slowly)
+    with pytest.raises(RefusedError, match="another release meanwhile"):
+        command.canary(releases, lab, 0.5, "2")

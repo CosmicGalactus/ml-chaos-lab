@@ -211,7 +211,9 @@ def test_kafka_writes_to_disk_before_it_confirms(topics):
     """The image for developers does not, and would lose confirmed purchases in a crash."""
     admin = AdminClient({"bootstrap.servers": SERVERS})
     topic = ConfigResource(ConfigResource.Type.TOPIC, topics.transactions)
-    assert admin.describe_configs([topic])[topic].result(10)["write.caching"].value == "false"
+    config = admin.describe_configs([topic])[topic].result(10)
+    assert config["write.caching"].value == "false"
+    assert config["retention.ms"].value == "-1"  # everything can be rebuilt from Kafka, however old it is
 
 
 def test_kafka_refuses_transactions(topics):
