@@ -27,7 +27,7 @@ services:
   redpanda:   # speaks the Kafka protocol
     <<: *locked
     read_only: false   # it writes its own settings when it starts
-    image: redpandadata/redpanda:v26.2.8
+    image: redpandadata/redpanda:v26.3.2
     restart: unless-stopped
     command:
       - redpanda
