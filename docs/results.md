@@ -168,6 +168,48 @@ were hit.
 `experiments/first-signs` one after the other. Done once more, the same 10,916 purchases were hit, and each first
 sign came within ten simulated hours of the one in the table.
 
+## A mistake in the training that no test shows
+
+Eleven versions were trained on the real data, each with another mistake in one input. "Live" means the right inputs, as the
+platform computes them. One run each.
+
+| What the training computed otherwise | PR-AUC in its own test | Live | Agreement on alerts |
+|---|---|---|---|
+| Nothing | 0.975 | 0.975 | |
+| Distance in miles | 0.975 | 0.974 | 91% |
+| Amounts 1.1 / 1.3 / 2 / 100 times as high | 0.975 | 0.969 / 0.909 / 0.428 / 0.338 | 85% / 66% / 19% / 8% |
+| Hours off by 1 / 3 / 6 / 12 | 0.972 to 0.975 | 0.946 / 0.898 / 0.811 / 0.509 | 76% / 61% / 47% / 25% |
+| Time since the last purchase in minutes | 0.975 | 0.964 | 78% |
+| The purchase itself counted as past spending | 0.971 | 0.928 | 69% |
+
+Two lessons:
+
+- **An offline test cannot find this.** Every one of them would have passed.
+- **How strange an input looks says nothing about the harm.** Miles stand out most (PSI 2.9) and hurt nothing. Hours that
+  are six off are hard to see, and cost a sixth of the PR-AUC.
+
+**The platform finds it at its first look.** Six such models went on trial on the real data, one simulated day in twelve
+seconds. At this speed, the monitor looks every ten hours:
+
+| What the training computed otherwise | Noticed after | Difference (limit 0.02) | What came of it |
+|---|---|---|---|
+| Amounts 1.3 / 2 / 100 times as high | 0 h / 6 h / 3 h | 0.10 / 0.57 / 8.2 | Rolled back at once, with the right cause |
+| Hours off by 3 / 6 / 12 | 3 h / 0 h / 7 h | 0.034 / 0.087 / 0.17 | Rolled back at once, with the right cause |
+
+A useless model without such a mistake takes about 20 hours, because the versions must first disagree on 30 alerts.
+
+**No healthy version looked guilty.** 16 versions that learned from a single month each differed from the champion by at
+most 0.014.
+
+**What this does not show:** both kinds of mistakes were chosen by me, and the limit was set with them in mind. Hours that
+are off by one (0.010), or amounts 10% too high (0.016), stay below it. They cost 0.03 and 0.01 of the PR-AUC.
+
+**The first attempt was wrong.** It compared both versions with the live purchases. That passed the same six
+experiments, but a review showed that during a real drift of 1.5, amounts twice as high would have stayed invisible.
+
+**To repeat it,** start an empty platform with `REPLAY_SPEED=7200` and inject the six files in
+`experiments/feature-skew` one after the other.
+
 ## Releases and rollbacks
 
 One simulated day took twelve seconds. Two versions went on trial on the real data, each answering 10%
@@ -277,12 +319,12 @@ programs that stop, or people who step in, at the wrong moment. Three examples, 
 ## The AI investigator
 
 **The AI has not been measured yet,** because every request to a real model costs money. What is there: the
-investigator, its checks, 18 stored incidents, and the comparison that is waiting for it.
+investigator, its checks, 24 stored incidents, and the comparison that is waiting for it.
 
-The incidents come from the running platform on the real data: all three faults in three strengths, with the
+The incidents come from the running platform on the real data: all four faults in three strengths, with the
 seeds 1 and 2, one simulated day in twelve seconds. The rules name the right cause and the right action for all
-18. That is no surprise. Their limits were chosen on faults with these two seeds, and each of their alarms has
-exactly one meaning so far. It gets interesting once several faults raise the same alarm.
+24. That is no surprise. Their limits were chosen on faults with these two seeds, and each fault has
+a clear sign of its own. Two of the faults raise the same alarm, but one number tells them apart.
 
 The stand-in ran through all of them as well. It is no AI, so its answers count for nothing. It only shows that
 the tools, the checks and the comparison work. With `DIAGNOSIS=ai`, the running platform waited for its answer to

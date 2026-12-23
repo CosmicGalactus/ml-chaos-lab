@@ -18,7 +18,7 @@ import psycopg
 from confluent_kafka import KafkaException
 
 from chaoslab import settings
-from chaoslab.chaos.faults import stream_id
+from chaoslab.chaos.faults import IN_A_MODEL, stream_id
 from chaoslab.chaos.inject import LOG, parse
 from chaoslab.recovery.incidents import Incident, Incidents
 
@@ -26,6 +26,9 @@ RESULTS = Path("experiments/results.jsonl")
 # The end of a fault can raise an alarm as well: purchases are compared by whole days, and after a long
 # drift the old kind of purchase is what looks strange.
 AFTERMATH = timedelta(days=2)
+# The monitor reads the clock first, and what runs a moment later. So what it notices at once can seem to come before
+# the fault. In real seconds, and at a day in twelve seconds, one of them is two hours.
+READS_THE_CLOCK_BEFORE = timedelta(seconds=2)
 
 
 def injected(log: Path, stream: str) -> list[dict]:
@@ -62,7 +65,7 @@ def _result(fault: dict, faults: list[dict], incidents: list[Incident]) -> dict:
     first = caused[0]
     decided = first.decided_really and (first.decided_really - first.opened_really).total_seconds()
     return found | {
-        "noticed_after_hours": _hours(first.opened_at - fault["start"]),
+        "noticed_after_hours": max(_hours(first.opened_at - fault["start"]), 0.0),
         "cause": first.cause, "right_cause": first.cause == fault["fault"]["type"], "action": first.action,
         "outcome": first.outcome or "still open", "decided_by": first.decided_by,
         "eased_after_hours": first.eased_at and _hours(first.eased_at - fault["start"]),
@@ -71,7 +74,7 @@ def _result(fault: dict, faults: list[dict], incidents: list[Incident]) -> dict:
 
 
 def caused_by(fault: dict, faults: list[dict], incidents: list[Incident]) -> list[Incident]:
-    next_start = min((other["start"] for other in faults if other["start"] > fault["start"]), default=datetime.max)
+    next_start = min((_earliest(other) for other in faults if other["start"] > fault["start"]), default=datetime.max)
     return [i for i in incidents if _belongs(i, fault) and i.opened_at < next_start]
 
 
@@ -80,7 +83,7 @@ def is_too_close(fault: dict, faults: list[dict], incidents: list[Incident]) -> 
     alarm does not open another one."""
     start = fault["start"]
     return any(other["start"] < start < other["end"] + AFTERMATH for other in faults) or any(
-        incident.opened_at < start and (not incident.closed_at or incident.closed_at > start)
+        incident.opened_at < _earliest(fault) and (not incident.closed_at or incident.closed_at > start)
         for incident in incidents
     )
 
@@ -112,7 +115,12 @@ def as_table(found: list[dict]) -> list[str]:
 
 
 def _belongs(incident: Incident, fault: dict) -> bool:
-    return fault["start"] <= incident.opened_at <= fault["end"] + AFTERMATH
+    return _earliest(fault) <= incident.opened_at <= fault["end"] + AFTERMATH
+
+
+def _earliest(fault: dict) -> datetime:
+    """Only a release can be noticed too early. Changed purchases carry their own time."""
+    return fault["start"] - fault["speed"] * READS_THE_CLOCK_BEFORE * (fault["fault"]["type"] in IN_A_MODEL)
 
 
 def _hours(duration: timedelta) -> float:

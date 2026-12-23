@@ -20,9 +20,7 @@ from chaoslab.config import load_config
 from chaoslab.features.card import FEATURES
 from chaoslab.monitoring.drift import make_reference
 from chaoslab.serving.bundle import Bundle, data_id
-
-# A retrained model brings along what was normal when it was tested, because that has changed.
-NORMAL_PURCHASES = "normal.parquet"
+from chaoslab.training.train import NORMAL_PURCHASES
 
 
 def build(config: dict, version: str | None = None) -> Bundle:
@@ -39,9 +37,9 @@ def build(config: dict, version: str | None = None) -> Bundle:
 
     # What normal inputs and scores look like, so the monitor can tell when they change. This comes
     # from the validation block: no tree was fitted on it, and the test block is only for the final
-    # score. For a retrained version, it comes from the purchases with which the gate has tested it.
+    # score. Some versions bring their own: a retrained one, because the purchases have changed since.
     file = Path(config["processed_dir"]) / "valid.parquet"
-    if gate:
+    if NORMAL_PURCHASES in [artifact.path for artifact in client.list_artifacts(run_id)]:
         file = mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path=NORMAL_PURCHASES)
     normal = pd.read_parquet(file)
     inputs = normal[FEATURES]

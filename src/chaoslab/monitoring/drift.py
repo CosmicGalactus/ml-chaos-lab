@@ -50,6 +50,29 @@ def psi(then: np.ndarray, now: np.ndarray) -> float:
     return float(((now - then) * np.log(now / then)).sum())
 
 
+def between(known: dict, other: dict) -> dict[str, float]:
+    """How differently two models have learned what is normal: the PSI of every input that both know.
+
+    Needs no purchases at all. The other one's shares are put into the bins of the first one. Between two of its
+    own edges, its purchases are taken as spread evenly.
+    """
+    return {
+        name: psi(np.array(bins["shares"]), _in_the_bins_of(bins, other["columns"][name]))
+        for name, bins in known["columns"].items() if name in other["columns"]
+    }
+
+
+def _in_the_bins_of(bins: dict, other: dict) -> np.ndarray:
+    missing, *shares = other["shares"]
+    if "values" in bins:
+        known = dict(zip(other["values"], shares, strict=True))
+        shares = [known.get(value, 0) for value in bins["values"]]
+        return np.array([1 - sum(shares), *shares])
+    lowest = min(0, other["edges"][0] - 1)  # no input is below zero
+    below = np.interp(bins["edges"], [lowest, *other["edges"]], [0, *np.cumsum(shares[:-1])])
+    return np.array([missing, *np.diff([0, *below, sum(shares)])])
+
+
 def _shares(column: pd.Series, bins: dict, weights: np.ndarray | None = None) -> np.ndarray:
     """Each bin's share. Bin 0 is for missing values and for values never seen before."""
     if "edges" in bins:

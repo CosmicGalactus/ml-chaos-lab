@@ -8,6 +8,7 @@ With --shuffle-labels it trains a useless model on purpose, to practise replacin
 import argparse
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 
 import lightgbm as lgb
@@ -67,6 +68,8 @@ def fit_lightgbm(
 
 
 FAULT_TAG = "made_for_fault"
+# A version for which something else is normal than for the validation block brings it along in this file.
+NORMAL_PURCHASES = "normal.parquet"
 MODELS = {"logistic_regression": fit_logistic, "lightgbm": fit_lightgbm}
 
 
@@ -78,19 +81,29 @@ def mix_labels(labels: pd.Series, share: float, rng: np.random.Generator) -> np.
     return mixed
 
 
+def miscalculate(purchases: pd.DataFrame, name: str, by: float) -> pd.DataFrame:
+    """As if the training had its own code for this input, with a mistake that the live platform does not make."""
+    wrong = (purchases[name] + by) % 24 if name == "hour" else purchases[name] * by
+    return purchases.assign(**{name: wrong})
+
+
 def _score(model: Pipeline, block: pd.DataFrame) -> np.ndarray:
     return model.predict_proba(block[FEATURES])[:, 1]
 
 
 def train(
-    config: str | Path | dict, shuffle_labels: float = 0, seed: int = 0, for_a_fault: str | None = None
+    config: str | Path | dict, shuffle_labels: float = 0, seed: int = 0, for_a_fault: str | None = None,
+    mistake: tuple[str, float] | None = None,
 ) -> dict:
-    """`shuffle_labels` is the share of labels that get mixed up. A model `for_a_fault` is marked, and
-    never becomes the candidate."""
+    """`shuffle_labels` is the share of labels that get mixed up, and `mistake` an input that is computed
+    wrongly. A model `for_a_fault` is marked, and never becomes the candidate."""
     if not isinstance(config, dict):
         config = load_config(config)
     folder = Path(config["processed_dir"])
     blocks = {b: pd.read_parquet(folder / f"{b}.parquet") for b in ("train", "valid", "test")}
+    if mistake:
+        # The test block too: whoever makes this mistake makes it everywhere, so the test shows nothing.
+        blocks = {name: miscalculate(block, *mistake) for name, block in blocks.items()}
     if shuffle_labels:
         # Validation too: it decides when training stops, and would still teach the model a little.
         # The test block stays true, so its score in the registry shows how bad the model is.
@@ -107,7 +120,7 @@ def train(
     if mlflow.get_experiment_by_name(name) is None:
         mlflow.create_experiment(name, Path(config["artifact_dir"]).resolve().as_uri())
     mlflow.set_experiment(name)
-    if shuffle_labels and _champion(name) is None:
+    if (shuffle_labels or mistake) and _champion(name) is None:
         raise RuntimeError("Train a normal model first. The very first one becomes the champion.")
 
     fitted = {}
@@ -131,8 +144,11 @@ def train(
     model, threshold, _, run_id = fitted[winner]
     test_scores = _score(model, test)
     test_result = evaluate(test["is_fraud"], test_scores, test_scores >= threshold, test["ts"])
-    with mlflow.start_run(run_id=run_id):
+    with mlflow.start_run(run_id=run_id), tempfile.TemporaryDirectory() as folder:
         mlflow.log_metrics({f"test_{k}": v for k, v in test_result.items()})
+        if mistake:  # what such a model takes for normal
+            valid[["ts", *FEATURES]].to_parquet(Path(folder) / NORMAL_PURCHASES)
+            mlflow.log_artifact(Path(folder) / NORMAL_PURCHASES)
         info = mlflow.sklearn.log_model(
             model, name="model", registered_model_name=name,
             serialization_format="cloudpickle",
@@ -153,15 +169,17 @@ def train(
     }
 
 
-def fault_version(config: dict, shuffle_labels: float, seed: int) -> str:
-    """The version trained on these mixed-up labels of this data. It is trained once and then used
-    again, so repeated experiments get the very same model."""
+def fault_version(
+    config: dict, shuffle_labels: float = 0, seed: int = 0, mistake: tuple[str, float] | None = None
+) -> str:
+    """The version trained on this data with mixed-up labels or with a mistake. It is trained once and then
+    used again, so repeated experiments get the very same model."""
     data = hashlib.sha256((Path(config["processed_dir"]) / "train.parquet").read_bytes()).hexdigest()
-    name = f"{shuffle_labels}/{seed}/{data[:12]}"
+    name = f"{'/'.join(map(str, mistake)) if mistake else f'{shuffle_labels}/{seed}'}/{data[:12]}"
     for version, tag in _fault_tags(config).items():
         if tag == name:
             return version
-    return train(config, shuffle_labels, seed, for_a_fault=name)["version"]
+    return train(config, shuffle_labels, seed, for_a_fault=name, mistake=mistake)["version"]
 
 
 def fault_versions(config: dict) -> set[str]:

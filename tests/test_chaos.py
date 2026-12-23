@@ -19,7 +19,7 @@ from test_stream import FAST, SERVERS, work
 from test_worker import event as make_event
 
 from chaoslab.chaos import verify
-from chaoslab.chaos.faults import Active, Fault, FaultFile, load_fault, stream_id
+from chaoslab.chaos.faults import MISCALCULATED, Active, Fault, FaultFile, load_fault, stream_id
 from chaoslab.chaos.inject import NOTICE, Chaos, InjectionError
 from chaoslab.monitoring.clock import Moment
 from chaoslab.replay.transactions import replay
@@ -63,7 +63,7 @@ def changed(active_fault, events, at=START):
 def test_every_fault_has_a_config_file_that_works():
     for folder in (FOLDER, FOLDER.with_name("first-signs")):
         found = {load_fault(path).type for path in folder.glob("*.yaml")}
-        assert found == {"bad_model", "broken_schema", "data_drift"}
+        assert found >= {"bad_model", "broken_schema", "data_drift"}
 
 
 @pytest.mark.parametrize("wrong", [
@@ -126,9 +126,10 @@ def test_a_fault_only_acts_between_its_start_and_its_end():
         assert (changed(active(severity="high"), [event], START + timedelta(hours=hours)) != [event]) == hit
 
 
-def test_a_bad_model_does_not_touch_the_purchases():
+@pytest.mark.parametrize("kind", ["bad_model", "feature_skew"])
+def test_a_bad_model_does_not_touch_the_purchases(kind):
     events = purchases(50)
-    assert changed(active("bad_model", "high"), events) == events
+    assert changed(active(kind, "high"), events) == events
 
 
 # ---- in the replay -----------------------------------------------------------------------------
@@ -794,3 +795,35 @@ def test_a_stop_counts_from_when_the_replay_has_noticed_it(chaos, topics, first,
 def test_a_replay_that_looks_for_faults_sends_the_same_as_ever_if_there_is_none(topics, stream, tmp_path):
     sent = replay(stream, SERVERS, topics, FAST, tmp_path / "faults.json")
     assert sent[topics.transactions] == len(pd.read_parquet(stream))
+
+
+@pytest.mark.parametrize(("seed", "column"), [(1, "amount"), (2, "hour")])
+def test_a_model_with_a_mistake_in_its_training_takes_the_way_of_any_release(chaos, topics, releases, first, seed, column):
+    tick(topics, first)
+    now = chaos.plan(fault("feature_skew", "high", seed=seed))
+    tick(topics, now.start)
+    assert not chaos.advance(now)
+    known, strange = (releases.model(v).reference["columns"] for v in (releases.newest().champion, releases.newest().canary))
+    assert [name for name in known if name != "score" and known[name] != strange[name]] == [column]
+    tick(topics, now.end)
+    assert chaos.advance(now) and releases.newest().canary is None
+    assert "feature_skew" not in str(releases.history()) + str(releases.info(releases.history()[1].canary))  # nothing gives it away
+
+
+def test_the_five_seeds_give_five_different_mistakes():
+    """Otherwise seeds that nobody has seen would only repeat known ones."""
+    for mistakes in MISCALCULATED.values():
+        assert len({(name, by % 24 if name == "hour" else by) for name, by in mistakes}) == 5
+    known = [MISCALCULATED[severity][seed] for severity in ("low", "medium", "high") for seed in (0, 1)]
+    assert known == [("amount", 1.3), ("hour", 3), ("amount", 2), ("hour", 6), ("amount", 100), ("hour", 12)]  # in the docs
+
+
+def test_a_rescue_before_the_first_purchase_is_no_failed_experiment(chaos, topics, releases, first):
+    tick(topics, first)
+    now = chaos.plan(fault("feature_skew", "high"))
+    tick(topics, now.start)
+    chaos.advance(now)
+    releases.rollback(releases.newest().canary, "incident 1")
+    tick(topics, now.end)
+    chaos.advance(now)
+    assert "took the bad model back" in chaos.result(now)

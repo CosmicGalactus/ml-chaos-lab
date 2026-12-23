@@ -1,0 +1,5 @@
+type: feature_skew
+severity: medium    # low, medium or high
+start_day: 10       # simulated days after the first purchase of the stream
+duration_days: 4
+seed: 1             # odd: amounts in another unit. Even: hours of another time zone. 1 to 5 all differ

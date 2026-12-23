@@ -33,7 +33,7 @@ def test_there_are_words_for_everything_that_can_happen():
     outcomes = re.search(r"outcome\s+text CHECK \(outcome IN\s+\(([^)]+)\)", SCHEMA)[1]
     assert set(story.RESULTS) == set(re.findall(r"'([^']+)'", outcomes))
     assert set(story.ALARMS) == set(MEANING)
-    assert set(story.CAUSES) == {cause for cause, _ in MEANING.values()}
+    assert set(story.CAUSES) == {*AUTOMATIC, "unknown"}
     assert {*story.ACTIONS, "retrain"} == {*AUTOMATIC.values(), CALL_A_HUMAN}
     assert set(story.RELEASES) == {"start", "canary", "promote", "rollback"}
 
@@ -193,11 +193,12 @@ def test_the_commands_name_the_data_that_the_platform_runs_on(platform):
     ("Broken purchases", BROKEN),
     ("Change in the purchases", DRIFT),
     (story.ON_TRIAL, {**BAD_TRIAL, "canary": "2"}),
+    (story.LEARNED, {"trial_input_gap[age]": 0.001, "trial_input_gap[amount]": 0.021, "canary": "2"}),
 ])
 def test_a_line_leaves_the_allowed_area_when_the_rules_raise_an_alarm(sign, numbers):
     [line] = [line for line in story.SIGNS if line.name == sign]
     for more, alarm in (({}, False), (numbers, True)):
-        now = {"champion": "1", **NORMAL, **more}
+        now = {"champion": "1", **NORMAL, "trial_input_gap[amount]": 0.019, **more}
         value, limit = line.look(now)
         assert (value < limit if line.good == "high" else value > limit) == alarm
         assert any(judge(now).values()) == alarm
@@ -214,7 +215,7 @@ def test_every_line_has_a_point_for_every_round(trial):
 
 def test_without_a_trial_there_is_no_line_for_it(platform):
     platform.look(without=["trial_agreement"])
-    assert story.ON_TRIAL not in [sign["name"] for sign in tell(platform)["signs"]]
+    assert not {story.ON_TRIAL, story.LEARNED} & {sign["name"] for sign in tell(platform)["signs"]}
 
 
 # ---- the page ------------------------------------------------------------------------------------

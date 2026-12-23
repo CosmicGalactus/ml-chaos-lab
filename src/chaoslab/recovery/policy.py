@@ -8,6 +8,7 @@ from chaoslab.recovery.rules import Diagnosis, judge
 CALL_A_HUMAN = "call a human"
 AUTOMATIC = {
     "bad_model": "roll back",
+    "feature_skew": "roll back",
     "broken_schema": "use simple rules",
     "data_drift": "retrain",
 }
@@ -42,7 +43,7 @@ def objection(
 def _contradiction(cause: str, numbers: dict) -> str | None:
     """The least that must be true for a cause: the numbers raise the alarm that goes with it. Evidence can be
     true and still have nothing to do with it."""
-    if cause == "bad_model":
+    if cause in ("bad_model", "feature_skew"):
         return None  # that the version is on trial is enough, because ending a trial does little harm
     alarm, says = {
         "broken_schema": (("purchases_broken", ""), "too few purchases are broken"),

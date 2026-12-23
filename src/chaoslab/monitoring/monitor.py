@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from chaoslab import settings
 from chaoslab.monitoring.clock import SimulatedClock
-from chaoslab.monitoring.drift import drift, hour_weights
+from chaoslab.monitoring.drift import between, drift, hour_weights
 from chaoslab.serving.database import Database
 from chaoslab.serving.releases import Release, last_trial
 from chaoslab.serving.schema import Label
@@ -56,6 +56,8 @@ DRIFT_INPUTS = {
     1: ["amount", "category", "age", "distance_from_home_km", "amount_vs_card_avg"],
     7: ["is_weekend", "count_1h", "count_24h", "spend_1h", "spend_24h", "hours_since_last"],
 }
+# These look the same in whatever months a model has learned from. The others depend on the season.
+SAME_FOR_ALL = ["amount", "category", "age", "distance_from_home_km", "hour"]
 # With less than this, chance or missing hours look like drift. On the healthy stream, 1,000
 # purchases hardly ever do, and two missing hours never do. 100 purchases nearly always do.
 MIN_PURCHASES = 1_000
@@ -218,11 +220,20 @@ def _measure(database, release, now, silent) -> list[Metric]:
     trial = last_trial(database.releases())
     if trial:
         ids = [step.id for step in trial]
+        new_info, new_reference = database.facts(trial[-1].canary)
+        gated = "gate" in new_info
         metrics += _trial(
             recent[recent["release_id"].isin(ids)], labelled[labelled["release_id"].isin(ids)],
             trial[-1], running=release.canary is not None,
-            gated="gate" in database.facts(trial[-1].canary)[0],
+            gated=gated,
         )
+        # A retrained version has learned from other days on purpose, so there a difference says nothing.
+        if release.canary and not gated and "gate" not in info:
+            gap = between(reference, new_reference)
+            metrics.append(_gauge(
+                "trial_input_gap", "How differently the version on trial and the champion have learned an input (PSI)",
+                {(name,): gap[name] for name in SAME_FOR_ALL if name in gap}, "feature",
+            ))
     return metrics
 
 

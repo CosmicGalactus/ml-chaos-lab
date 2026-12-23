@@ -16,7 +16,7 @@ FAMILIES = Literal[
     "processed_recently", "drift_psi", "alert_share", "expected_alert_share", "alerts_last_day", "purchases_last_day",
     "live_pr_auc", "live_recall", "live_precision", "expected_recall", "frauds_caught_share", "labels_overdue",
     "label_window_purchases", "label_window_frauds", "wrong_hour_share", "trial_agreement", "trial_alerts",
-    "trial_failures", "trial_purchases", "trial_pr_auc",
+    "trial_failures", "trial_purchases", "trial_pr_auc", "trial_input_gap",
 ]
 
 

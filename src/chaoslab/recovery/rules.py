@@ -18,6 +18,10 @@ MIN_BROKEN, BROKEN_SHARE = 10, 0.02
 AGREEMENT = {60: 0.55, 30: 0.30}  # at least so much, after so many flagged purchases
 WORSE_ON_LABELS = 0.05  # PR-AUC
 
+# How differently may the version on trial and the champion have learned an input? 16 healthy versions, each from
+# other months, were never above 0.014. Hours that are three off give 0.034, amounts 1.3 times as high 0.10.
+GAP = 0.02
+
 # On healthy days, these four never got above 0.02. After a day of even weak drift, one is above 0.08.
 # The others are left out: age, scores and how often cards are used also move without a fault.
 STEADY_INPUTS = ("amount", "category", "distance_from_home_km", "amount_vs_card_avg")
@@ -39,7 +43,8 @@ class Diagnosis(NamedTuple):
     evidence: list[Evidence]
 
 
-# What an alarm means, and what helps. Every alarm has one meaning so far.
+# What an alarm means, and what helps. `diagnose` knows one more: a version on trial may also be bad because its
+# training computed an input otherwise.
 MEANING = {
     "purchases_broken": ("broken_schema", "use simple rules"),
     "trial_looks_bad": ("bad_model", "roll back"),
@@ -67,7 +72,10 @@ def judge(numbers: dict) -> dict[tuple[str, str], list[Evidence]]:
 
 def diagnose(numbers: dict, alarm: str, subject: str) -> Diagnosis:
     """The cause of an alarm, from the round that raised it."""
-    return Diagnosis(*MEANING[alarm], judge(numbers)[alarm, subject])
+    evidence = judge(numbers)[alarm, subject]
+    if any(found.name.startswith("trial_input_gap[") for found in evidence):
+        return Diagnosis("feature_skew", "roll back", evidence)
+    return Diagnosis(*MEANING[alarm], evidence)
 
 
 def broken_and_all(numbers: dict) -> tuple[float, float] | None:
@@ -106,6 +114,8 @@ def _trial(numbers: dict, champion: str, canary: str) -> list[Evidence] | None:
         limit = least_agreement(numbers)
         if agreement < limit:
             evidence.append(Evidence("trial_agreement", agreement, f"at least {limit:.2f}"))
+    evidence += [Evidence(name, gap, f"at most {GAP}") for name, gap in numbers.items()
+                 if name.startswith("trial_input_gap[") and gap > GAP]
     old = numbers.get(f"trial_pr_auc[champion, {champion}]")
     new = numbers.get(f"trial_pr_auc[canary, {canary}]")
     if None not in (old, new) and new < old - WORSE_ON_LABELS:

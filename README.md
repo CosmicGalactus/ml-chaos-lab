@@ -6,7 +6,7 @@ repairs its own failures.
 ![The control room: the state of the platform in one sentence, and below it all graphs on one time axis with every incident marked](docs/control-room.png)
 
 Card purchases arrive as a live stream, a model scores each one, and a monitor watches the model. Then I break
-something: a useless model goes on trial, a field goes missing, or people start to buy differently. The platform has
+something: a useless model goes on trial, someone trains with another clock, a field goes missing, or people start to buy differently. The platform has
 to notice, find the cause, repair itself, and check whether that helped. All of this happens in simulated time, where
 a day takes a minute.
 
@@ -17,6 +17,7 @@ The purchases are **simulated** (the Sparkov dataset). Real fraud is much harder
 | Question | Result |
 |---|---|
 | Does it recover without help? | Yes, in two replays with 4 faults each. All were noticed within a simulated day, with the right cause each time |
+| Does it notice a mistake that no offline test can show? | Yes, 6 of 6: models that learned amounts in another unit or hours of another time zone were stopped at the first look, within 7 simulated hours |
 | How much harm does a bad model do? | It was rolled back at the first alarm, after 224 purchases instead of about 1,050 |
 | Does a new model help after a drift? | Partly: PR-AUC 0.88 instead of 0.67, and 14 alerts a day instead of 53 |
 | Does it raise false alarms? | None in 90 healthy days |

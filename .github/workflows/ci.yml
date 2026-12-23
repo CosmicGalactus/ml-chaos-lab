@@ -21,7 +21,7 @@ jobs:
       - name: The investigator works on all stored incidents (with a stand-in, so nothing is sent or paid)
         run: |
           python -m chaoslab.investigator.compare run --stand-in | tee table.txt
-          grep -E '^simple rules +18 of 18 +18 of 18' table.txt
+          grep -E '^simple rules +([0-9]+) of \1 +\1 of \1' table.txt
       - name: The retraining also works as a Prefect flow
         run: |
           python -m venv .venv-prefect
