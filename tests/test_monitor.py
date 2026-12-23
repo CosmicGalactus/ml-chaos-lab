@@ -26,13 +26,14 @@ from chaoslab.monitoring.monitor import (
     DRIFT_INPUTS,
     LabelCollector,
     Results,
+    as_numbers,
     measure,
     quality,
     scored_by,
 )
 from chaoslab.monitoring.monitor import step as monitor_step
 from chaoslab.recovery.recover import Overview
-from chaoslab.recovery.rules import GAP, MOVED
+from chaoslab.recovery.rules import GAP
 from chaoslab.replay.transactions import replay
 from chaoslab.serving.bundle import Bundle
 from chaoslab.serving.database import Database, Prediction, Rejection
@@ -458,22 +459,39 @@ def test_the_same_model_agrees_completely_and_few_alerts_give_no_number(database
     assert published("trial_agreement") == 1
 
 
-@pytest.mark.parametrize("amount_factor", [1, 3])
-def test_an_input_that_only_the_new_version_finds_strange(database, published, started, releases, model, amount_factor):
-    """It has learned amounts in another unit. A drift, which is strange to both, does not hide that."""
-    skewed = {**model.reference["columns"]["amount"]}
-    skewed["edges"] = [100 * edge for edge in skewed["edges"]]
-    reference = {**model.reference, "columns": {**model.reference["columns"], "amount": skewed}}
-    trial = releases.canary(model._replace(info={**model.info, "version": "2", "run_id": "b"}, reference=reference), 0.25)
-    fill(database, 3_000, NOW - DAY, NOW, labelled=False, amount_factor=amount_factor)
-    assert trial.canary == "2" and published("trial_input_gap", feature="amount") > GAP
-    assert {published("trial_input_gap", feature=name) for name in ("age", "category", "hour")} == {0}
+def released_with(releases, model, factor, **info):
+    """A version on trial that has learned amounts in another unit."""
+    amounts = {**model.reference["columns"]["amount"]}
+    amounts["edges"] = [factor * edge for edge in amounts["edges"]]
+    reference = {**model.reference, "columns": {**model.reference["columns"], "amount": amounts}}
+    return releases.canary(model._replace(info={**model.info, "version": "2", "run_id": "b", **info}, reference=reference), 0.25)
 
 
-def test_a_healthy_version_finds_nothing_strange_that_the_champion_knows(database, published, trial):
-    fill(database, 3_000, NOW - DAY, NOW, labelled=False, amount_factor=3)
-    assert drift_of(published, "amount") > MOVED
-    assert published("trial_input_gap", feature="amount") == 0
+@pytest.mark.parametrize("live_factor", [1, 1.5, 3])
+def test_an_input_that_was_learned_otherwise_shows_also_during_a_drift(database, published, started, releases, model, live_factor):
+    """At 1.5, the live amounts are closer to the mistake than to the truth."""
+    released_with(releases, model, factor=2)
+    fill(database, 3_000, NOW - DAY, NOW, labelled=False, amount_factor=live_factor)
+    assert published("trial_input_gap", feature="amount") > GAP
+    assert max(published("trial_input_gap", feature=name) for name in ("age", "category", "hour")) < 1e-9
+
+
+def test_it_shows_before_a_single_purchase_was_scored(published, started, releases, model):
+    released_with(releases, model, factor=2)
+    assert published("trial_input_gap", feature="amount") > GAP
+
+
+def test_a_retrained_version_may_have_learned_other_amounts(published, started, releases, model):
+    released_with(releases, model, factor=2, gate={"passed": True})
+    assert published("trial_input_gap", feature="amount") is None
+
+
+def test_after_a_retraining_the_champion_is_no_measure_for_others(database_url, database, releases, model):
+    """It has learned from the drift. A healthy version that has not would look like a mistake."""
+    releases.start(model._replace(info={**model.info, "gate": {"passed": True}}))
+    released_with(releases, model, factor=2)
+    numbers = as_numbers(measure(database, NOW))
+    assert numbers["canary"] == "2" and not any(name.startswith("trial_input_gap") for name in numbers)
 
 
 def test_failures_of_the_new_version_are_counted_and_not_compared(database, published, trial):

@@ -51,8 +51,7 @@ What was normal in 90 days without a fault
 - Drift over one day (PSI): amount, category, distance and amount against the card's average up to 0.03, age up \
 to 0.05, scores up to 0.08. Card activity over 7 days up to 0.65 around holidays.
 - Agreement on alerts between two healthy versions: at least 0.37 after 30 flagged purchases, and 0.57 after 60.
-- trial_input_gap, how much stranger an input is to the version on trial than to the champion: up to 0.015. The \
-hour of another time zone shows only on some days.
+- trial_input_gap, how differently the version on trial and the champion have learned an input: up to 0.014.
 - Share of alerts: up to 2.9 times the expected one. Recall in a week: at most 0.08 below the expected one.
 
 Causes and what helps

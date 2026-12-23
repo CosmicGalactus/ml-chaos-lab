@@ -32,7 +32,7 @@ class StandIn:
         newest = purchases["rows"][-1] if purchases["rows"] else {}
         nobody, trial = "processed_recently[nobody]", models.get("now", {})
         worst = max((n for n in drift["now"] if "1d]" in n and "age" not in n), key=drift["now"].get, default=None)
-        strange = next((n for n, gap in trial.items() if n.startswith("trial_input_gap[") and gap > 0.04), None)
+        strange = next((n for n, gap in trial.items() if n.startswith("trial_input_gap[") and gap > 0.02), None)
         if newest.get(nobody):
             found = "broken_schema", "use simple rules", [(purchases, nobody, newest[nobody])]
         elif strange:

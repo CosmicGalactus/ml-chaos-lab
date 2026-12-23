@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from chaoslab.monitoring.drift import drift, hour_weights, make_reference, psi
+from chaoslab.monitoring.drift import between, drift, hour_weights, make_reference, psi
 
 
 @pytest.fixture
@@ -99,3 +99,24 @@ def test_weights_do_not_hide_a_real_change(past, when, reference):
 def test_drift_is_seen_in_a_column_with_a_few_missing_values(past, reference):
     slower = past.assign(hours_since_last=past["hours_since_last"] * 5)
     assert drift(reference, slower)["hours_since_last"] > 0.25
+
+
+def test_two_references_can_be_compared_without_any_purchases():
+    rng = np.random.default_rng(0)
+    table = pd.DataFrame({
+        "amount": rng.lognormal(3, 1, 20_000), "hour": rng.integers(0, 24, 20_000),
+        "category": rng.choice(["food", "fuel"], 20_000), "gap": np.where(rng.random(20_000) < 0.1, np.nan, 1.0 + rng.random(20_000)),
+    })
+    times = pd.Series(pd.date_range("2020-01-01", periods=20_000, freq="min"))
+    known = make_reference(table, times)
+    assert between(known, known) == pytest.approx(dict.fromkeys(table, 0), abs=1e-9)
+    other_people = make_reference(table.sample(10_000, random_state=1), times[:10_000])
+    assert max(between(known, other_people).values()) < 0.01
+    changes = {
+        "amount": table["amount"] * 100, "hour": table["hour"] ** 2 % 24, "category": "food",
+        "gap": table["gap"].where(table["hour"] < 12),  # half of them missing
+    }
+    for name, changed in changes.items():
+        found = between(known, make_reference(table.assign(**{name: changed}), times))
+        assert max(found, key=found.get) == name and found[name] > 0.05, name
+        assert all(value < 1e-9 for other, value in found.items() if other != name)

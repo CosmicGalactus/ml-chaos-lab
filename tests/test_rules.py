@@ -115,7 +115,7 @@ def test_missed_frauds():
     (BROKEN, {"processed_recently[nobody]": 300}, "broken_schema", "use simple rules"),
     (TRIAL, {"trial_agreement": 0.05}, "bad_model", "roll back"),
     (TRIAL, {"trial_agreement": 0.05, "trial_input_gap[amount]": 0.5, "trial_input_gap[age]": 0.01}, "feature_skew", "roll back"),
-    (TRIAL, {"trial_input_gap[hour]": 0.041}, "feature_skew", "roll back"),  # agreement may still be fine
+    (TRIAL, {"trial_input_gap[hour]": 0.021}, "feature_skew", "roll back"),  # agreement may still be fine
     (INPUTS, {"drift_psi[amount, 1d]": 0.4}, "data_drift", "retrain"),
     (MISSED, {"live_recall[1]": 0.5}, "unknown", CALL_A_HUMAN),
 ])
@@ -127,10 +127,8 @@ def test_each_alarm_leads_to_a_cause_and_an_action(alarm, change, cause, action)
     assert objection(found, numbers, alarm[1]) is None
 
 
-def test_an_input_that_is_strange_to_both_versions_is_no_mistake_of_the_new_one():
-    drift = {"drift_psi[amount, 1d]": 0.5, "trial_input_gap[amount]": 0.005}
-    assert judge(with_numbers(**drift))[TRIAL] == []
-    assert judge(with_numbers(**{"trial_input_gap[amount]": 0.5, "trial_gated": 1}))[TRIAL] == []  # it knows newer days
+def test_a_small_difference_in_what_two_versions_have_learned_is_normal():
+    assert judge(with_numbers(**{"trial_input_gap[age]": 0.019, "drift_psi[amount, 1d]": 0.5}))[TRIAL] == []
 
 
 # ---- the policy ----------------------------------------------------------------------------------

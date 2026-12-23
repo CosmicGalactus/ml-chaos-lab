@@ -137,3 +137,13 @@ def test_the_table_is_readable(log):
     assert "bad_model high 1" in lines[1] and "8 h" in lines[1] and "repaired" in lines[1]
     assert "not noticed" in lines[2]
     assert len({len(line.rstrip()) > 0 for line in lines}) == 1
+
+
+def test_an_alarm_that_is_faster_than_the_clock_counts(log):
+    """At a day in twelve seconds, a single second is two hours."""
+    [fault] = injected(log(entry("began", speed=7200), entry(speed=7200)), "s")
+    found = result(fault, [incident(-1)])
+    assert (found["outcome"], found["noticed_after_hours"], found["other_incidents"]) == ("repaired", 0, 0)
+    assert result(fault, [incident(-6)])["outcome"] == "too close to another fault"  # that one was something else
+    [slow] = injected(log(entry("began"), entry()), "s")
+    assert result(slow, [incident(-1)])["outcome"] == "too close to another fault"

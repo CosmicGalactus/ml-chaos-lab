@@ -188,23 +188,24 @@ Two lessons:
 - **How strange an input looks says nothing about the harm.** Miles stand out most (PSI 2.9) and hurt nothing. Hours that
   are six off are hard to see, and cost a sixth of the PR-AUC.
 
-**The platform finds it before the versions have disagreed.** Six such models went on trial on the real data, one
-simulated day in twelve seconds:
+**The platform finds it at its first look.** Six such models went on trial on the real data, one simulated day in twelve
+seconds. At this speed, the monitor looks every ten hours:
 
-| What the training computed otherwise | Noticed after | Gap (limit 0.04) | What came of it |
+| What the training computed otherwise | Noticed after | Difference (limit 0.02) | What came of it |
 |---|---|---|---|
-| Amounts 1.3 / 2 / 100 times as high | 2 h / 1 h / 2 h | 0.11 / 0.57 / 7.2 | Rolled back at once, with the right cause |
-| Hours off by 3 / 6 / 12 | 6 h / 7 h / 8 h | 0.05 / 0.09 / 0.19 | Rolled back at once, with the right cause |
+| Amounts 1.3 / 2 / 100 times as high | 0 h / 6 h / 3 h | 0.10 / 0.57 / 8.2 | Rolled back at once, with the right cause |
+| Hours off by 3 / 6 / 12 | 3 h / 0 h / 7 h | 0.034 / 0.087 / 0.17 | Rolled back at once, with the right cause |
 
-At this speed the monitor looks every ten hours, so each was noticed at the first look. A useless model without
-such a mistake takes about 20 hours, because the versions must first disagree on 30 alerts.
+A useless model without such a mistake takes about 20 hours, because the versions must first disagree on 30 alerts.
 
-**No healthy version looked guilty.** Three versions trained on other days were compared with the champion at 352 moments
-of the 90 healthy days. The gap never went above 0.010.
+**No healthy version looked guilty.** 16 versions that learned from a single month each differed from the champion by at
+most 0.014.
 
-**What this does not show:** the two kinds of mistakes were chosen by me, and the limit was set with them in mind.
-Hours that are off by one, or amounts 10% too high, stay below it. They cost 0.03 and 0.01 of the PR-AUC. The three hours
-were close: 0.05, and on some days they would not show at all.
+**What this does not show:** both kinds of mistakes were chosen by me, and the limit was set with them in mind. Hours that
+are off by one (0.010), or amounts 10% too high (0.016), stay below it. They cost 0.03 and 0.01 of the PR-AUC.
+
+**The first attempt was wrong.** It compared both versions with the live purchases. That passed the same six
+experiments, but a review showed that during a real drift of 1.5, amounts twice as high would have stayed invisible.
 
 **To repeat it,** start an empty platform with `REPLAY_SPEED=7200` and inject the six files in
 `experiments/feature-skew` one after the other.

@@ -55,7 +55,7 @@ NUMBERS = {
     "trial_agreement": "Share of the alerts that both versions raise",
     "trial_failures": "Purchases that the new version could not score",
     "trial_pr_auc": "PR-AUC of version {1} on the same purchases",
-    "trial_input_gap": "Input {0}: how much stranger it is to the new version than to the champion (PSI)",
+    "trial_input_gap": "Input {0}: how differently the new version and the champion have learned it (PSI)",
     "live_recall": "Share of the frauds that version {0} caught",
     "drift_psi": "Change in {0} (PSI)",
 }

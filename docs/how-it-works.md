@@ -202,7 +202,7 @@ Known limits:
   |---|---|---|---|
   | Purchases are broken | 2% of the last 12 hours, and at least 10 | 0 | 5% or more |
   | The version on trial looks bad | Agreement on alerts below 30% after 30 flagged purchases, below 55% after 60. Or it fails to score, or is worse by 0.05 once there are labels | never below 37% / 57% | useless model: never above 23% / 15% |
-  | The version on trial knows the inputs otherwise | An input is stranger to it than to the champion, by a PSI of more than 0.04 | up to 0.015 | amounts in another unit: 0.08 or more. Hours of another time zone: only on some days |
+  | The version on trial has learned an input otherwise | PSI above 0.02 between what it and the champion take for normal | up to 0.014 | amounts 1.3 times as high: 0.10. Hours three off: 0.034 |
   | The inputs have moved | PSI above 0.06 for amount, category, distance, or amount against the card's average | up to 0.03 | above 0.08 after a day, even if weak |
   | Frauds are missed | The champion catches 10 points less than in its test | up to 8 points | calls a human, because the cause is unknown |
 
@@ -210,10 +210,12 @@ Known limits:
 - **One action for each incident, then patience.** An incident stays open until its alarm has been silent for
   a whole simulated day. Only then can the same alarm lead to another action. Another bad version is another
   incident, so it is stopped at once.
-- **A new version is compared with the champion, not with old data.** Whether an input looks strange depends on the
-  day, and the hour most of all. But both versions see the same purchases, so what is strange to both cancels out, also
-  during a drift. What only the new one finds strange was computed otherwise in its training. This needs one day of
-  purchases and no alerts, so it warns before the versions have disagreed even once.
+- **Two versions can be compared before either has scored anything.** Every version brings along what its training took
+  for normal. If two of them disagree about the amounts or the hours, one was trained with a mistake. The first attempt
+  compared both with the live purchases, and a review showed that a real drift can hide a mistake that way. Now no
+  purchase is involved, so neither a drift nor the day of the week plays a part.
+- **After a retraining, this check is off.** A retrained version has learned other amounts on purpose, so a difference
+  proves nothing. Then only the agreement on alerts and the late labels are left.
 - **It checks, and it takes no credit for luck.** After a rollback, the version must be gone, and the
   rollback must be its own. A new model that raises more than four times as many alerts as in its test is taken back
   (healthy days reach three times). If a remedy does not help in time, or stops helping, a human is called.
