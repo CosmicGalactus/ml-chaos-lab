@@ -1,3 +1,3 @@
 # Prefect 3.9 needs FastAPI below 0.166, and the platform uses a newer one.
-prefect==3.9.8
-fastapi<0.166
+prefect==3.9.9
+fastapi<0.169

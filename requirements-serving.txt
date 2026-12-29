@@ -2,15 +2,15 @@
 # file is only safe to open with the versions that wrote it. So install with this file as well:
 #     pip install -c requirements-serving.txt -e ".[dev]"
 confluent-kafka==2.16.2
-fastapi==0.168.4
+fastapi==0.168.5
 joblib==1.6.0
 lightgbm==4.7.0
 numpy==2.5.5
 pandas==3.1.2
 prometheus-client==0.27.0
-psycopg-binary==3.3.10
-psycopg==3.3.10
-pyarrow==26.0.1
+psycopg-binary==3.3.11
+psycopg==3.3.11
+pyarrow==27.0.0
 pydantic==2.14.4
 PyYAML==6.0.5
 redis==8.2.1
@@ -29,7 +29,7 @@ idna==3.22
 narwhals==2.31.0
 opentelemetry-api==1.46.2
 pydantic_core==2.50.5
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
 six==1.17.0
 starlette==1.11.2
 threadpoolctl==3.8.0
