@@ -27,7 +27,7 @@ services:
   redpanda:   # speaks the Kafka protocol
     <<: *locked
     read_only: false   # it writes its own settings when it starts
-    image: redpandadata/redpanda:v26.2.8
+    image: redpandadata/redpanda:v26.3.2
     restart: unless-stopped
     command:
       - redpanda
@@ -161,7 +161,7 @@ services:
 
   grafana:   # draws them, at http://localhost:3000
     <<: *locked
-    image: grafana/grafana:13.4.0
+    image: grafana/grafana:13.4.1
     restart: unless-stopped
     environment:
       # Everyone who can reach it may look, and nobody may change anything: there is no account.
