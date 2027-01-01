@@ -2,7 +2,7 @@
   {
     "project": "customer-churn",
     "environment": "staging",
-    "features": ["monthly_charges", "tenure_months"],
+    "features": ["monthly_charges", "tenure_months", "plan"],
     "positive_class": "subscription cancelled within 30 days",
     "horizon_hours": 720,
     "grace_hours": 48,

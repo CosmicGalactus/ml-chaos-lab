@@ -1,0 +1,22 @@
+approved_origins: ["http://churn-replica:8100"]
+targets:
+  - name: churn-staging
+    environment: staging
+    stateless: true
+    side_effects_disabled: true
+    telemetry_disabled: true
+    base_url: http://churn-replica:8100
+    predict_path: /score
+    method: POST
+    timeout_seconds: 2
+    max_concurrency: 4
+    requests_per_second: 20
+    rejection_codes: [422]
+    request_fields:
+      tenure_months: months_active
+      monthly_charges: monthly_fee
+      plan: plan
+    response_fields:
+      score: result.churn_probability
+      predicted_class: result.will_leave
+      model_version: version

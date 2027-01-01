@@ -14,7 +14,7 @@ if [ ! -e integrations/.env ]; then
     printf 'CHAOSLAB_TOKEN_CHURN=%s\n' "$(openssl rand -hex 24)"
   ) > integrations/.env
 fi
-docker compose --env-file integrations/.env -f integrations/compose.yaml build collector
+docker compose --env-file integrations/.env -f integrations/compose.yaml build collector churn
 docker compose --env-file integrations/.env -f integrations/compose.yaml up -d --no-build --wait
 curl -fsS http://127.0.0.1:8080/health/ready
 ```
@@ -85,3 +85,7 @@ See the [Python SDK quickstart](../integrations/sdk-python/README.md) for non-bl
 ## Staging experiments
 
 Follow the [paired replay guide](../integrations/runner/README.md) to test an isolated stateless replica. The runner is optional and writes only to its own output directory. The collector and SDK can operate without it.
+
+## Independent churn service
+
+The [churn demo](../examples/churn-service/README.md) serves a synthetic cancellation classifier on 127.0.0.1:8100. It includes an SDK-free mode, delayed outcomes, a private replica and a reproducible side-by-side fraud check. The experiment profile stays off during ordinary monitoring.

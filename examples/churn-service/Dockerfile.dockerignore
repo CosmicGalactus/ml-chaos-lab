@@ -1,0 +1,9 @@
+*
+!examples/churn-service/*.txt
+!examples/churn-service/service.py
+!integrations/contracts/pyproject.toml
+!integrations/contracts/src/**
+!integrations/sdk-python/pyproject.toml
+!integrations/sdk-python/src/**
+**/__pycache__
+**/*.egg-info

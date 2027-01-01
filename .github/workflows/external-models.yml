@@ -27,8 +27,8 @@ jobs:
       - name: Install and verify standalone contracts
         run: |
           python -m pip install pytest ruff
-          ruff check integrations
-          ruff format --check --line-length 100 integrations
+          ruff check integrations examples/churn-service
+          ruff format --check --line-length 100 integrations examples/churn-service
           python -m pip wheel --no-deps -w dist integrations/contracts integrations/collector integrations/sdk-python integrations/runner
           python -m pip install dist/chaoslab_contracts-*.whl
           python -m pytest -q integrations/contracts/tests
@@ -48,6 +48,14 @@ jobs:
           python -m pip install dist/chaoslab_collector-*.whl httpx2
           python -m pip check
           python -m pytest -q integrations/collector/tests
+      - name: Test churn with only its own runtime and test dependencies
+        working-directory: examples/churn-service
+        run: |
+          python -m venv "$RUNNER_TEMP/churn-env"
+          source "$RUNNER_TEMP/churn-env/bin/activate"
+          python -m pip install -r requirements.txt -r telemetry.txt pytest httpx2
+          python -m pip check
+          python -m pytest -q tests
       - name: Verify the collector image with its restricted database role
         working-directory: integrations
         run: |
@@ -56,7 +64,31 @@ jobs:
           export EXTERNAL_WRITER_PASSWORD=$(openssl rand -hex 24)
           export CHAOSLAB_TOKEN_CHURN=$(openssl rand -hex 24)
           trap 'docker compose down --volumes' EXIT
-          docker compose build collector
+          docker compose build collector churn
           docker compose up -d --no-build --wait --wait-timeout 120
           python smoke.py
           python sdk-python/smoke_sdk.py
+
+  isolated-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with: {python-version: "3.13", cache: pip}
+      - name: Build the observed app and isolated replica
+        working-directory: integrations
+        run: |
+          export EXTERNAL_DB_PASSWORD=$(openssl rand -hex 24)
+          export EXTERNAL_WRITER_PASSWORD=$(openssl rand -hex 24)
+          export CHAOSLAB_TOKEN_CHURN=$(openssl rand -hex 24)
+          docker compose --profile experiment build collector churn churn-replica runner
+          docker run --rm --network none chaoslab-external-replica:local python -c "
+          import service, importlib.util as u
+          assert not any(u.find_spec(n) for n in ['chaoslab','chaoslab_sdk','chaoslab_collector','chaoslab_runner','mlflow'])
+          service.create_app()"
+      - name: Check telemetry, staging isolation and the existing rollback drill
+        run: |
+          python -m pip install -c requirements-serving.txt -e . 'httpx>=0.28,<1'
+          bash examples/churn-service/verify.sh "$RUNNER_TEMP/churn-proof"

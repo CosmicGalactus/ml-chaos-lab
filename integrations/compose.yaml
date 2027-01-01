@@ -50,5 +50,60 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8080/health/ready',timeout=5)"]
       interval: 5s
       retries: 15
+
+  churn:
+    build:
+      context: ..
+      dockerfile: examples/churn-service/Dockerfile
+      target: observed
+    image: chaoslab-external-churn:local
+    pull_policy: never
+    environment:
+      CHURN_TELEMETRY: ${CHURN_TELEMETRY:-on}
+      CHURN_QUEUE_SIZE: ${CHURN_QUEUE_SIZE:-2000}
+      CHURN_COLLECTOR: http://collector:8080
+      CHAOSLAB_TOKEN_CHURN: ${CHAOSLAB_TOKEN_CHURN:?set CHAOSLAB_TOKEN_CHURN}
+    ports: ["127.0.0.1:8100:8100"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    healthcheck: &churn-health
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8100/health',timeout=5)"]
+      interval: 3s
+      retries: 30
+
+  churn-replica:
+    profiles: [experiment]
+    build:
+      context: ..
+      dockerfile: examples/churn-service/Dockerfile
+      target: standalone
+    image: chaoslab-external-replica:local
+    pull_policy: never
+    healthcheck: *churn-health
+    networks: [experiment]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+
+  runner:
+    profiles: [experiment]
+    build:
+      context: .
+      dockerfile: runner/Dockerfile
+    image: chaoslab-external-runner:local
+    pull_policy: never
+    networks: [experiment]
+    depends_on:
+      churn-replica: {condition: service_healthy}
+    read_only: true
+    cap_drop: [ALL]
+    volumes:
+      - ../examples/churn-service/replay:/inputs:ro
+      - ${CHURN_REPORTS:-./reports}:/reports
+    command: ["--targets", "/inputs/targets.yaml", "--experiment", "/inputs/experiment.yaml", "--input", "/inputs/rows.json", "--output", "/reports"]
+
+networks:
+  experiment: {internal: true}
 volumes:
   external_data:
