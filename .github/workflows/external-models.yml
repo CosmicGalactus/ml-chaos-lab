@@ -39,3 +39,14 @@ jobs:
           python -m pip install dist/chaoslab_collector-*.whl httpx2
           python -m pip check
           python -m pytest -q integrations/collector/tests
+      - name: Verify the collector image with its restricted database role
+        working-directory: integrations
+        run: |
+          export COMPOSE_PROJECT_NAME=chaoslab-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
+          export EXTERNAL_DB_PASSWORD=$(openssl rand -hex 24)
+          export EXTERNAL_WRITER_PASSWORD=$(openssl rand -hex 24)
+          export CHAOSLAB_TOKEN_CHURN=$(openssl rand -hex 24)
+          trap 'docker compose down --volumes' EXIT
+          docker compose build collector
+          docker compose up -d --no-build --wait --wait-timeout 120
+          python smoke.py
