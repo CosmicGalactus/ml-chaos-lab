@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chaoslab-runner"
+version = "0.1.0"
+description = "Paired HTTP experiments on isolated staging model replicas"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.10,<3", "httpx>=0.28,<1", "PyYAML>=6,<7"]
+
+[project.scripts]
+chaoslab-run = "chaoslab_runner.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

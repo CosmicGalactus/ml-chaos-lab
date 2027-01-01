@@ -66,7 +66,7 @@ Health and Prometheus endpoints are intended for the local network. /health/live
 The integration workflow builds both wheels independently of the root package. Locally, use a fresh Python environment and disposable database.
 
 ```sh
-python -m pip install ./integrations/contracts ./integrations/collector pytest httpx2
+python -m pip install ./integrations/contracts ./integrations/collector ./integrations/sdk-python ./integrations/runner pytest httpx2
 python -m pytest -q integrations
 ```
 
@@ -81,3 +81,7 @@ docker compose --env-file integrations/.env -f integrations/compose.yaml down
 ## Python callers
 
 See the [Python SDK quickstart](../integrations/sdk-python/README.md) for non-blocking prediction logging, feature selection, delayed outcomes and shutdown semantics. Direct HTTP ingestion continues to work independently.
+
+## Staging experiments
+
+Follow the [paired replay guide](../integrations/runner/README.md) to test an isolated stateless replica. The runner is optional and writes only to its own output directory. The collector and SDK can operate without it.
