@@ -1,0 +1,54 @@
+name: chaoslab-external
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: collector/Dockerfile
+  image: chaoslab-external-collector:local
+  pull_policy: never
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  db:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: external_events
+      POSTGRES_USER: external_owner
+      POSTGRES_PASSWORD: ${EXTERNAL_DB_PASSWORD:?set EXTERNAL_DB_PASSWORD to a random hex string}
+      EXTERNAL_WRITER_PASSWORD: ${EXTERNAL_WRITER_PASSWORD:?set EXTERNAL_WRITER_PASSWORD to a random hex string}
+    volumes:
+      - external_data:/var/lib/postgresql
+      - ./create-writer.sh:/docker-entrypoint-initdb.d/create-writer.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "external_owner", "-d", "external_events", "-h", "127.0.0.1"]
+      interval: 3s
+      retries: 20
+
+  migrate:
+    <<: *app
+    command: ["python", "-m", "chaoslab_collector.migrate"]
+    environment:
+      EXTERNAL_DATABASE_URL: postgresql://external_owner:${EXTERNAL_DB_PASSWORD}@db:5432/external_events
+      EXTERNAL_GRANT_WRITER: "yes"
+    depends_on:
+      db: {condition: service_healthy}
+
+  collector:
+    <<: *app
+    environment:
+      EXTERNAL_DATABASE_URL: postgresql://external_writer:${EXTERNAL_WRITER_PASSWORD}@db:5432/external_events
+      EXTERNAL_PROJECTS_FILE: /config/projects.json
+      CHAOSLAB_TOKEN_CHURN: ${CHAOSLAB_TOKEN_CHURN:?set CHAOSLAB_TOKEN_CHURN to a random hex string}
+    volumes: ["./projects.example.json:/config/projects.json:ro"]
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8080/health/ready',timeout=5)"]
+      interval: 5s
+      retries: 15
+volumes:
+  external_data:

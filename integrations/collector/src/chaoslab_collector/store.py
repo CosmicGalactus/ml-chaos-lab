@@ -1,0 +1,110 @@
+"""Explicit transactions and immutable inserts. No simulator tables or connections."""
+
+from datetime import UTC, datetime
+
+import psycopg
+from chaoslab_contracts import LabelEvent, PredictionEvent
+from psycopg.types.json import Jsonb
+
+from .config import Project
+
+type Record = PredictionEvent | LabelEvent
+
+
+def connect(dsn: str):
+    return psycopg.connect(
+        dsn, connect_timeout=4, options="-c statement_timeout=5000 -c timezone=UTC"
+    )
+
+
+def ready(db):
+    db.execute("SELECT payload FROM external_v1.predictions LIMIT 0")
+    db.execute("SELECT payload FROM external_v1.label_revisions LIMIT 0")
+
+
+def insert(db, event: Record) -> int:
+    """A separate read after ON CONFLICT can see a concurrently committed row."""
+    key = (event.project, event.environment, event.event_id)
+    payload = Jsonb(event.model_dump(mode="json"))
+    if isinstance(event, PredictionEvent):
+        created = db.execute(
+            "INSERT INTO external_v1.predictions "
+            "(project, environment, event_id, model_version, occurred_at, received_at, payload) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING 1",
+            (*key, event.model_version, event.occurred_at, datetime.now(UTC), payload),
+        )
+        check = (
+            "SELECT payload = %s FROM external_v1.predictions "
+            "WHERE project=%s AND environment=%s AND event_id=%s"
+        )
+    else:
+        key = (*key, event.revision)
+        created = db.execute(
+            "INSERT INTO external_v1.label_revisions "
+            "(project, environment, event_id, revision, observed_at, received_at, payload) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING 1",
+            (*key, event.observed_at, datetime.now(UTC), payload),
+        )
+        check = (
+            "SELECT payload = %s FROM external_v1.label_revisions "
+            "WHERE project=%s AND environment=%s AND event_id=%s AND revision=%s"
+        )
+    if created.fetchone():
+        return 201
+    return 200 if db.execute(check, (payload, *key)).fetchone()[0] else 409
+
+
+def write(db, items: dict[int, Record]) -> dict[int, int]:
+    # A fixed lock order keeps overlapping batches from waiting on each other in reverse order.
+    def order(index):
+        item = items[index]
+        return item.event_id, getattr(item, "revision", 0)
+
+    return {i: insert(db, items[i]) for i in sorted(items, key=order)}
+
+
+def window(db, project: Project, version: str, start: datetime, end: datetime, at: datetime):
+    db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    args = {
+        "project": project.project,
+        "env": project.environment,
+        "version": version,
+        "start": start,
+        "end": end,
+        "at": at,
+    }
+    rows = db.execute(
+        """
+        SELECT p.occurred_at, jsonb_build_object(
+            'predicted_class', p.payload->'predicted_class', 'score', p.payload->'score',
+            'latency_ms', p.payload->'latency_ms',
+            'features', ARRAY(SELECT jsonb_object_keys(p.payload->'features'))
+        ), l.observed_at, l.payload->>'actual_class'
+        FROM external_v1.predictions p
+        LEFT JOIN LATERAL (
+            SELECT observed_at, payload FROM external_v1.label_revisions l
+            WHERE (l.project,l.environment,l.event_id) = (p.project,p.environment,p.event_id)
+              AND l.received_at <= %(at)s AND l.observed_at <= %(at)s
+            ORDER BY revision DESC LIMIT 1
+        ) l ON true
+        WHERE p.project=%(project)s AND p.environment=%(env)s AND p.model_version=%(version)s
+          AND p.occurred_at >= %(start)s AND p.occurred_at < %(end)s
+          AND p.received_at <= %(at)s AND p.occurred_at <= %(at)s
+        LIMIT 50001
+        """,
+        args,
+    ).fetchall()
+    unmatched = db.execute(
+        """
+        SELECT count(DISTINCT l.event_id) FROM external_v1.label_revisions l
+        WHERE l.project=%(project)s AND l.environment=%(env)s
+          AND l.observed_at >= %(start)s AND l.observed_at < %(end)s
+          AND l.observed_at <= %(at)s AND l.received_at <= %(at)s
+          AND NOT EXISTS (
+              SELECT FROM external_v1.predictions p
+              WHERE (p.project,p.environment,p.event_id) = (l.project,l.environment,l.event_id)
+                AND p.received_at <= %(at)s AND p.occurred_at <= %(at)s)
+        """,
+        args,
+    ).fetchone()[0]
+    return rows, unmatched

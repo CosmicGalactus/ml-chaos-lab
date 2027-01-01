@@ -1,0 +1,8 @@
+*
+!contracts/pyproject.toml
+!contracts/src/**
+!collector/pyproject.toml
+!collector/src/**
+**/__pycache__
+**/*.egg-info
+!collector/requirements.txt

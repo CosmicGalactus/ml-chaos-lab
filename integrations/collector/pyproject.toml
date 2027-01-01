@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chaoslab-collector"
+version = "0.1.0"
+description = "Independent external model event collector for ML Chaos Lab"
+requires-python = ">=3.12"
+dependencies = [
+  "chaoslab-contracts>=0.1,<0.2",
+  "pydantic>=2.12,<3",
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30,<1",
+  "psycopg[binary]>=3.3,<4",
+  "prometheus-client>=0.22,<1",
+  "scikit-learn>=1.5,<2",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+chaoslab_collector = ["migrations/*.sql"]
