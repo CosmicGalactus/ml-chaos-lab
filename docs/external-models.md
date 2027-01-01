@@ -77,3 +77,7 @@ Stop the example with the following command. It keeps the external volume for la
 ```sh
 docker compose --env-file integrations/.env -f integrations/compose.yaml down
 ```
+
+## Python callers
+
+See the [Python SDK quickstart](../integrations/sdk-python/README.md) for non-blocking prediction logging, feature selection, delayed outcomes and shutdown semantics. Direct HTTP ingestion continues to work independently.
