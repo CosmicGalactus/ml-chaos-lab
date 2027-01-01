@@ -24,50 +24,17 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with: {python-version: "3.13"}
-      - name: Install and verify standalone contracts
+      - name: Check formatting and package boundaries
         run: |
-          python -m pip install pytest ruff
+          python -m pip install ruff
           ruff check integrations examples/churn-service
           ruff format --check --line-length 100 integrations examples/churn-service
-          python -m pip wheel --no-deps -w dist integrations/contracts integrations/collector integrations/sdk-python integrations/runner
-          python -m pip install dist/chaoslab_contracts-*.whl
-          python -m pytest -q integrations/contracts/tests
-      - name: Test SDK without the collector or fraud dependencies
-        run: |
-          python -m pip install dist/chaoslab_sdk-*.whl
-          python -m pytest -q integrations/sdk-python/tests
-          python integrations/sdk-python/benchmark.py
-      - name: Replay against an independent local scoring service
-        run: |
-          python -m pip install dist/chaoslab_runner-*.whl
-          python -m pytest -q integrations/runner/tests
-      - name: Exercise installed collector and migrations
+      - name: Verify four installed wheels and the independent churn app
         env:
           EXTERNAL_TEST_DATABASE_URL: postgresql://collector:ephemeral_ci_only@127.0.0.1:${{ job.services.db.ports[5432] }}/external_test
-        run: |
-          python -m pip install dist/chaoslab_collector-*.whl httpx2
-          python -m pip check
-          python -m pytest -q integrations/collector/tests
-      - name: Test churn with only its own runtime and test dependencies
-        working-directory: examples/churn-service
-        run: |
-          python -m venv "$RUNNER_TEMP/churn-env"
-          source "$RUNNER_TEMP/churn-env/bin/activate"
-          python -m pip install -r requirements.txt -r telemetry.txt pytest httpx2
-          python -m pip check
-          python -m pytest -q tests
-      - name: Verify the collector image with its restricted database role
-        working-directory: integrations
-        run: |
-          export COMPOSE_PROJECT_NAME=chaoslab-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
-          export EXTERNAL_DB_PASSWORD=$(openssl rand -hex 24)
-          export EXTERNAL_WRITER_PASSWORD=$(openssl rand -hex 24)
-          export CHAOSLAB_TOKEN_CHURN=$(openssl rand -hex 24)
-          trap 'docker compose down --volumes' EXIT
-          docker compose build collector churn
-          docker compose up -d --no-build --wait --wait-timeout 120
-          python smoke.py
-          python sdk-python/smoke_sdk.py
+        run: python integrations/check_release.py --output "$RUNNER_TEMP/candidate"
+      - name: Check persistence across migration and collector replacement
+        run: bash integrations/verify_stack.sh "$RUNNER_TEMP/candidate/wheels"
 
   isolated-replay:
     runs-on: ubuntu-latest

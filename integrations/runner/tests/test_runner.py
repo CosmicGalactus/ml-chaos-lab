@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import json
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -213,3 +214,68 @@ def test_independent_score_only_service(tmp_path):
     assert data["calls_attempted"] == 20 and data["successful_pairs"] == 10
     assert data["decision_flips"] == 3 and data["model_version"] == "fixture-1"
     assert "unmeasured" in path.with_name("summary.txt").read_text()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal handlers")
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_operator_stop_writes_partial_report(tmp_path, stop_signal):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+
+    received = Event()
+    calls = []
+
+    class Fixture(BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append(self.path)
+            self.send_response(422)
+            self.end_headers()
+            received.set()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            data = settings()
+            origin = f"http://127.0.0.1:{server.server_port}"
+            data["approved_origins"] = [origin]
+            data["targets"][0].update(base_url=origin, requests_per_second=0.1)
+            path = tmp_path / "registry.yaml"
+            path.write_text(yaml.safe_dump(data))
+            with subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "chaoslab_runner",
+                    "--targets",
+                    str(path),
+                    "--experiment",
+                    str(EXAMPLES / "experiment.yaml"),
+                    "--input",
+                    str(EXAMPLES / "rows.json"),
+                    "--output",
+                    str(tmp_path),
+                ]
+            ) as runner:
+                try:
+                    assert received.wait(20)
+                    runner.send_signal(stop_signal)
+                    assert runner.wait(5) == 1
+                finally:
+                    if runner.poll() is None:
+                        runner.kill()
+        finally:
+            server.shutdown()
+            thread.join(5)
+    assert calls == ["/score"]
+    report = json.loads(next(tmp_path.glob("*/report.json")).read_text())
+    assert report["status"] == "aborted" and report["reason"] == "operator_cancelled"
+    assert report["calls_attempted"] == 1 and report["successful_pairs"] == 0
+
+
+def test_library_cancellation_propagates():
+    async def cancel(request):
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        replay(cancel)

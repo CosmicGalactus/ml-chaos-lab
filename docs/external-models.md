@@ -89,3 +89,5 @@ Follow the [paired replay guide](../integrations/runner/README.md) to test an is
 ## Independent churn service
 
 The [churn demo](../examples/churn-service/README.md) serves a synthetic cancellation classifier on 127.0.0.1:8100. It includes an SDK-free mode, delayed outcomes, a private replica and a reproducible side-by-side fraud check. The experiment profile stays off during ordinary monitoring.
+
+See the [release and rollback guide](external-release.md) before enabling monitoring beyond the demo.

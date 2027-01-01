@@ -5,6 +5,8 @@ from importlib.resources import files
 
 import psycopg
 
+from .schema import check_schema
+
 
 def migrate(dsn: str, *, grant_writer: bool = False):
     sql = files("chaoslab_collector").joinpath("migrations/001_events.sql").read_text()
@@ -17,8 +19,7 @@ def migrate(dsn: str, *, grant_writer: bool = False):
             raise ValueError("use a dedicated external database")
         if not db.execute("SELECT to_regnamespace('external_v1')").fetchone()[0]:
             db.execute(sql)
-        db.execute("SELECT payload FROM external_v1.predictions LIMIT 0")
-        db.execute("SELECT payload FROM external_v1.label_revisions LIMIT 0")
+        check_schema(db)
 
         if grant_writer:
             db.execute("GRANT USAGE ON SCHEMA external_v1 TO external_writer")

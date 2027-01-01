@@ -34,3 +34,7 @@ Open report.json and summary.txt in the printed run directory. Expect 20 request
 Each report contains aggregates only. Affected rows count the planned mutations. Affected pairs count mutations with two valid predictions. Decision flips and absolute score changes use these pairs only. Control flips measure repeatability. Baseline accuracy uses only original labeled inputs in successful pairs. Latency covers completed HTTP attempts, including failures. Unfinished calls were interrupted by the run deadline.
 
 A version change invalidates all comparisons. Reaching the unexpected error budget or duration limit aborts the run. In-flight requests may finish after a stop signal. Zero mutations or too few valid affected pairs gives an inconclusive result. Exit codes are 0 for complete, 1 for aborted or inconclusive, and 2 for input or configuration errors. Completion describes sample coverage. Evaluate the changes against your own acceptance criteria. Detection and remedy times stay unmeasured because there is no detector signal.
+
+## Stop a replay
+
+On Linux and macOS, send SIGTERM or press Ctrl+C during replay. The CLI cancels pending calls, closes its HTTP client and writes an aborted report with reason operator_cancelled. A partial report exits with code 1. Requests already received by the model can still finish. A forced kill, process crash or power loss can prevent report creation. Treat missing or partial reports as incomplete and check the replica logs before retrying.

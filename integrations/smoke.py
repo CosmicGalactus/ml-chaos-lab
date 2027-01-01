@@ -1,5 +1,6 @@
 """Exercise the local Compose project with a fresh example database."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -21,9 +22,15 @@ def request(path, expected, body=None):
 
 
 def main():
+    if not __debug__:
+        raise RuntimeError("smoke assertions require Python without -O")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--replay", action="store_true", help="verify existing data after restart")
+    replay = parser.parse_args().replay
     for kind in ("prediction", "label"):
         event = (FIXTURES / f"{kind}.json").read_bytes()
-        assert request(f"/{kind}s", 201, event)["status"] == "created"
+        if not replay:
+            assert request(f"/{kind}s", 201, event)["status"] == "created"
         assert request(f"/{kind}s", 200, event)["status"] == "duplicate"
 
     query = {

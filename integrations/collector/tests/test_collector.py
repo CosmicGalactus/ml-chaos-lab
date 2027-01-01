@@ -248,3 +248,49 @@ def test_coverage_and_time_boundaries(client):
     assert (result["pending"], result["waiting_in_grace"], result["overdue"]) == (1, 1, 2)
     assert result["missing_features"]["tenure_months"] == 4
     assert result["precision"] is None and result["coverage"] == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ALTER TABLE external_v1.predictions DROP COLUMN model_version",
+        "ALTER TABLE external_v1.label_revisions ALTER COLUMN revision TYPE bigint",
+        "ALTER TABLE external_v1.predictions DROP CONSTRAINT predictions_pkey",
+        "ALTER TABLE external_v1.predictions ADD COLUMN mandatory text NOT NULL",
+        "ALTER TABLE external_v1.label_revisions ALTER COLUMN observed_at DROP NOT NULL",
+    ],
+)
+def test_incompatible_schema_blocks_readiness(database, change):
+    from chaoslab_collector.schema import IncompatibleSchema
+    from chaoslab_collector.store import ready
+
+    with connect(database) as db:
+        with db.transaction(force_rollback=True):
+            db.execute(change)
+            with pytest.raises(IncompatibleSchema):
+                ready(db)
+        ready(db)
+
+
+def test_compatible_migration_preserves_retries_and_outcomes(client, database):
+    assert client.post(POST, json=PRED).status_code == 201
+    assert client.post(LABELS, json=LABEL).status_code == 201
+    with connect(database) as db:
+        db.execute("ALTER TABLE external_v1.predictions ADD COLUMN IF NOT EXISTS note text")
+    migrate(database)
+    assert client.get("/health/ready").status_code == 200
+    assert client.post(POST, json=PRED).status_code == 200
+    assert client.post(LABELS, json=LABEL).status_code == 200
+    assert client.get(SUMMARY, params=params()).json()["matched"] == 1
+
+
+def test_readiness_returns_unavailable_for_incompatible_database(client, monkeypatch):
+    from chaoslab_collector import store
+    from chaoslab_collector.schema import IncompatibleSchema
+
+    def incompatible(_db):
+        raise IncompatibleSchema("incompatible")
+
+    monkeypatch.setattr(store, "check_schema", incompatible)
+    assert client.get("/health/ready").status_code == 503
+    assert client.get("/health/live").status_code == 200

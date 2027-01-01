@@ -90,6 +90,7 @@ Four ideas carry the design:
 
 ## Read more
 
+- [Connect an external classifier](docs/external-models.md) and [verify a release](docs/external-release.md)
 - [Running it](docs/running.md): every step and command
 - [How it works](docs/how-it-works.md): which file does what, the decisions, and the known limits
 - [Results](docs/results.md): everything that was measured

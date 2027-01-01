@@ -7,6 +7,7 @@ from chaoslab_contracts import LabelEvent, PredictionEvent
 from psycopg.types.json import Jsonb
 
 from .config import Project
+from .schema import IncompatibleSchema, check_schema
 
 type Record = PredictionEvent | LabelEvent
 
@@ -18,8 +19,15 @@ def connect(dsn: str):
 
 
 def ready(db):
-    db.execute("SELECT payload FROM external_v1.predictions LIMIT 0")
-    db.execute("SELECT payload FROM external_v1.label_revisions LIMIT 0")
+    check_schema(db)
+    permissions = db.execute("""
+        SELECT has_table_privilege('external_v1.predictions','SELECT')
+           AND has_table_privilege('external_v1.predictions','INSERT')
+           AND has_table_privilege('external_v1.label_revisions','SELECT')
+           AND has_table_privilege('external_v1.label_revisions','INSERT')
+    """).fetchone()[0]
+    if not permissions:
+        raise IncompatibleSchema("collector requires read and insert access")
 
 
 def insert(db, event: Record) -> int:

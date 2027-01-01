@@ -61,7 +61,14 @@ def _summary(plan, rows, selected, results, calls, stop, version):
     }
 
 
-async def run(registry: Registry, plan: Experiment, rows: list[Row], *, transport=None):
+async def run(
+    registry: Registry,
+    plan: Experiment,
+    rows: list[Row],
+    *,
+    transport=None,
+    operator_stop: asyncio.Event | None = None,
+):
     target = registry.resolve(plan.target)
     if not rows or 2 * len(rows) > plan.max_calls:
         raise ValueError("supply at least one pair and stay within the call limit")
@@ -128,6 +135,10 @@ async def run(registry: Registry, plan: Experiment, rows: list[Row], *, transpor
                             batch.append(send(i, arm, features, client))
                         await asyncio.gather(*batch)
                         index = end
+        except asyncio.CancelledError:
+            if operator_stop is None or not operator_stop.is_set():
+                raise
+            stop = stop or "operator_cancelled"
         except TimeoutError:
             stop = stop or "duration_limit"
     return _summary(plan, rows, selected, results, calls, stop, version)
