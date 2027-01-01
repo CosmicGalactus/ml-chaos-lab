@@ -3,6 +3,7 @@ import math
 import random
 import sys
 from collections import Counter
+from decimal import Decimal
 from statistics import mean
 from time import monotonic
 from uuid import uuid4
@@ -86,23 +87,33 @@ async def run(
         if fee:
             candidates.append(i)
     selected = set(
-        random.Random(plan.seed).sample(candidates, int(len(candidates) * plan.fraction))
+        random.Random(plan.seed).sample(
+            candidates, int(len(candidates) * Decimal(str(plan.fraction)))
+        )
     )
     results: dict[tuple[int, int], Result] = {}
     calls = errors = 0
     version = stop = None
     gate = asyncio.Lock()
     next_call = 0.0
+    interval = 1 / target.requests_per_second
+
+    async def record_dispatch(_request):
+        # HTTPX prepares the request after admission. Slow preparation must not
+        # consume the gap between this dispatch and the next one.
+        nonlocal next_call
+        next_call = monotonic() + interval
 
     async def send(i, arm, features, client):
         nonlocal next_call, version, calls, errors, stop
         async with gate:
-            await asyncio.sleep(max(0, next_call - monotonic()))
+            while (delay := next_call - monotonic()) > 0:
+                await asyncio.sleep(delay)
             if operator_stop is not None and operator_stop.is_set():
                 stop = stop or "operator_cancelled"
             if stop:
                 return
-            next_call = monotonic() + 1 / target.requests_per_second
+            next_call = monotonic() + interval
             calls += 1
         result = await predict(client, target, features)
         results[i, arm] = result
@@ -118,7 +129,12 @@ async def run(
     limits = httpx.Limits(max_connections=target.max_concurrency)
     timeout = httpx.Timeout(target.timeout_seconds, connect=min(2, target.timeout_seconds))
     async with httpx.AsyncClient(
-        limits=limits, timeout=timeout, transport=transport, trust_env=False, follow_redirects=False
+        limits=limits,
+        timeout=timeout,
+        transport=transport,
+        trust_env=False,
+        follow_redirects=False,
+        event_hooks={"request": [record_dispatch]},
     ) as client:
         interrupted = (
             asyncio.create_task(operator_stop.wait()) if operator_stop is not None else None

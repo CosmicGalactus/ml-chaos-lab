@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 import psycopg
 from chaoslab_contracts import LabelEvent, PredictionEvent
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from .config import Project
@@ -91,10 +92,24 @@ def _snapshot(db, project, version, start, end, at):
         "start": start,
         "end": end,
         "at": at,
-        "limit": MAX_WINDOW_ROWS + 1,
+        "limit": MAX_WINDOW_ROWS,
     }
+    # Check overflow in the same snapshot before building any JSON or joining labels.
+    scope = sql.SQL("""
+        WHERE p.project=%(project)s AND p.environment=%(env)s AND p.model_version=%(version)s
+          AND p.occurred_at >= %(start)s AND p.occurred_at < %(end)s
+          AND p.received_at <= %(at)s AND p.occurred_at <= %(at)s
+    """)
+    overflow = db.execute(
+        sql.SQL("SELECT 1 FROM external_v1.predictions p {} LIMIT 1 OFFSET %(limit)s").format(
+            scope
+        ),
+        args,
+    ).fetchone()
+    if overflow:
+        raise WindowTooLarge
     rows = db.execute(
-        """
+        sql.SQL("""
         SELECT p.occurred_at, jsonb_build_object(
             'predicted_class', p.payload->'predicted_class', 'score', p.payload->'score',
             'latency_ms', p.payload->'latency_ms',
@@ -107,23 +122,23 @@ def _snapshot(db, project, version, start, end, at):
               AND l.received_at <= %(at)s AND l.observed_at <= %(at)s
             ORDER BY revision DESC LIMIT 1
         ) l ON true
-        WHERE p.project=%(project)s AND p.environment=%(env)s AND p.model_version=%(version)s
-          AND p.occurred_at >= %(start)s AND p.occurred_at < %(end)s
-          AND p.received_at <= %(at)s AND p.occurred_at <= %(at)s
+        {}
         LIMIT %(limit)s
-        """,
+        """).format(scope),
         args,
     ).fetchall()
-    # Fetch one extra row to distinguish overflow from an exactly full window.
-    if len(rows) > MAX_WINDOW_ROWS:
-        raise WindowTooLarge
     # Labels have no version. This project-wide count must include matches to any version.
     unmatched = db.execute(
         """
-        SELECT count(DISTINCT l.event_id) FROM external_v1.label_revisions l
+        SELECT count(*) FROM external_v1.label_revisions l
         WHERE l.project=%(project)s AND l.environment=%(env)s
           AND l.observed_at >= %(start)s AND l.observed_at < %(end)s
           AND l.observed_at <= %(at)s AND l.received_at <= %(at)s
+          AND NOT EXISTS (
+              SELECT FROM external_v1.label_revisions newer
+              WHERE (newer.project,newer.environment,newer.event_id) = (l.project,l.environment,l.event_id)
+                AND newer.revision > l.revision
+                AND newer.received_at <= %(at)s AND newer.observed_at <= %(at)s)
           AND NOT EXISTS (
               SELECT FROM external_v1.predictions p
               WHERE (p.project,p.environment,p.event_id) = (l.project,l.environment,l.event_id)

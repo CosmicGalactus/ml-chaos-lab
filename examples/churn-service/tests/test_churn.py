@@ -124,16 +124,26 @@ def test_replay_fixture():
 
 
 def test_cleanup_preserves_original_error():
-    from acceptance import teardown
+    from acceptance import disposable_stack
 
     def failed(*args):
         raise subprocess.CalledProcessError(1, args)
 
-    with pytest.raises(subprocess.CalledProcessError):
-        teardown(failed)
-    with pytest.raises(ValueError, match="primary") as caught:
-        try:
-            raise ValueError("primary")
-        finally:
-            teardown(failed)
+    with pytest.raises(subprocess.CalledProcessError), disposable_stack(failed):
+        pass
+    with pytest.raises(ValueError, match="primary") as caught, disposable_stack(failed):
+        raise ValueError("primary")
     assert "cleanup also failed" in caught.value.__notes__[0]
+
+
+def test_cleanup_inside_unrelated_exception_handler():
+    from acceptance import disposable_stack
+
+    def failed(*args):
+        raise OSError("cleanup failed")
+
+    try:
+        raise LookupError
+    except LookupError:
+        with pytest.raises(OSError, match="cleanup failed"), disposable_stack(failed):
+            pass

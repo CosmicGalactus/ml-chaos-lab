@@ -332,3 +332,30 @@ def test_exact_window_limit_and_overflow(client, monkeypatch):
     assert client.get(SUMMARY, params=params()).json()["predictions"] == 1
     assert client.post(POST, json=PRED | {"event_id": "second"}).status_code == 201
     assert client.get(SUMMARY, params=params()).status_code == 422
+
+
+def test_unmatched_revision_moves_between_windows(client):
+    assert client.post(LABELS, json=LABEL).status_code == 201
+    january = client.get(SUMMARY, params=params()).json()
+    assert january["project_unmatched_labels"] == 1
+    corrected = LABEL | {"revision": 2, "observed_at": params()["end"]}
+    assert client.post(LABELS, json=corrected).status_code == 201
+    february = params() | {"start": params()["end"], "end": "2026-03-01T00:00:00Z"}
+    historical = params() | {"as_of": january["as_of"]}
+    for query, expected in [(params(), 0), (february, 1), (historical, 1)]:
+        assert client.get(SUMMARY, params=query).json()["project_unmatched_labels"] == expected
+
+
+def test_window_overflow_stops_before_fetching_details():
+    from unittest.mock import Mock
+
+    from chaoslab_collector import store
+
+    db = Mock()
+    db.execute.return_value.fetchone.return_value = (1,)
+    now = datetime.now(UTC)
+    with pytest.raises(store.WindowTooLarge):
+        store._snapshot(
+            db, Mock(spec=["project", "environment"]), "v1", now - timedelta(days=1), now, now
+        )
+    db.execute.return_value.fetchall.assert_not_called()

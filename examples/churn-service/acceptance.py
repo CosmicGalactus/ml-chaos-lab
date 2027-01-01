@@ -5,9 +5,9 @@ import json
 import os
 import secrets
 import subprocess
-import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -126,14 +126,21 @@ def monitor(compose, app, main, early, clock):
     }
 
 
-def teardown(compose):
-    original = sys.exception()
+@contextmanager
+def disposable_stack(compose):
+    original = None
     try:
-        compose("down", "--volumes")
-    except (OSError, subprocess.SubprocessError) as exc:
-        if original is None:
-            raise
-        original.add_note(f"Compose cleanup also failed: {exc}")
+        yield
+    except BaseException as exc:
+        original = exc
+        raise
+    finally:
+        try:
+            compose("down", "--volumes")
+        except (OSError, subprocess.SubprocessError) as cleanup:
+            if original is None:
+                raise
+            original.add_note(f"Compose cleanup also failed: {cleanup}")
 
 
 def run(output):
@@ -191,33 +198,31 @@ def run(output):
                 stdout=subprocess.PIPE if capture else None,
             ).stdout
 
-        try:
-            with (
-                httpx.Client(base_url="http://127.0.0.1:8100", timeout=30, trust_env=False) as app,
-                collector(env["CHAOSLAB_TOKEN_CHURN"]) as main,
-                collector(env["CHAOSLAB_TOKEN_EARLY"]) as early,
-            ):
-                evidence = monitor(compose, app, main, early, clock)
-                compose("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "runner")
-                replay = json.loads(next(output.glob("*/report.json")).read_text())
-                assert replay["model_version"] == "subscription-v1"
-                assert [
-                    replay[k]
-                    for k in (
-                        "calls_attempted",
-                        "affected_rows",
-                        "successful_pairs",
-                        "affected_pairs",
-                        "control_flips",
-                    )
-                ] == [200, 30, 100, 30, 0]
-                assert summary(main, clock).items() >= evidence["summary"].items()
-                assert summary(early, clock, EARLY)["matched"] == 20
-                evidence.update(replay=replay, clock=clock.isoformat())
-                (output / "acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")
-                print("Verified observed and isolated churn traffic", flush=True)
-        finally:
-            teardown(compose)
+        with (
+            disposable_stack(compose),
+            httpx.Client(base_url="http://127.0.0.1:8100", timeout=30, trust_env=False) as app,
+            collector(env["CHAOSLAB_TOKEN_CHURN"]) as main,
+            collector(env["CHAOSLAB_TOKEN_EARLY"]) as early,
+        ):
+            evidence = monitor(compose, app, main, early, clock)
+            compose("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "runner")
+            replay = json.loads(next(output.glob("*/report.json")).read_text())
+            assert replay["model_version"] == "subscription-v1"
+            assert [
+                replay[k]
+                for k in (
+                    "calls_attempted",
+                    "affected_rows",
+                    "successful_pairs",
+                    "affected_pairs",
+                    "control_flips",
+                )
+            ] == [200, 30, 100, 30, 0]
+            assert summary(main, clock).items() >= evidence["summary"].items()
+            assert summary(early, clock, EARLY)["matched"] == 20
+            evidence.update(replay=replay, clock=clock.isoformat())
+            (output / "acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")
+            print("Verified observed and isolated churn traffic", flush=True)
 
 
 if __name__ == "__main__":

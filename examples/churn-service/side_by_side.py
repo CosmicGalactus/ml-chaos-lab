@@ -76,7 +76,7 @@ def verify(root, output):
                 stdout=subprocess.PIPE if capture else None,
             ).stdout
 
-        try:
+        with acceptance.disposable_stack(compose):
             compose("build", "api")
             compose(
                 "up",
@@ -127,8 +127,6 @@ def verify(root, output):
                 env=env | {"DATABASE_URL": dsn},
                 check=True,
             )
-        finally:
-            acceptance.teardown(compose)
 
 
 if __name__ == "__main__":

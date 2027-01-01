@@ -307,3 +307,28 @@ def test_event_alone_stops_library_replay(preset):
     result = asyncio.run(simulate())
     assert result["reason"] == "operator_cancelled"
     assert result["calls_attempted"] == 0 if preset else result["calls_attempted"] == 1
+
+
+def test_decimal_fraction_does_not_drop_a_whole_row():
+    assert replay(lambda _: ok(), n=100, fraction=0.29)["affected_rows"] == 29
+
+
+def test_slow_request_preparation_does_not_bunch_dispatches(monkeypatch):
+    from time import sleep
+
+    starts = []
+    build = httpx.AsyncClient.build_request
+
+    def prepare(*args, **kwargs):
+        if not starts:
+            sleep(0.02)
+        return build(*args, **kwargs)
+
+    def handle(_request):
+        starts.append(monotonic())
+        return ok()
+
+    monkeypatch.setattr(httpx.AsyncClient, "build_request", prepare)
+    replay(handle, n=2)
+    assert len(starts) == 4
+    assert starts[1] - starts[0] >= 0.007
