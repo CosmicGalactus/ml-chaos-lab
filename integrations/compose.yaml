@@ -41,6 +41,7 @@ services:
     environment:
       EXTERNAL_DATABASE_URL: postgresql://external_writer:${EXTERNAL_WRITER_PASSWORD}@db:5432/external_events
       EXTERNAL_PROJECTS_FILE: /config/projects.json
+      EXTERNAL_METRICS_TOKEN: ${EXTERNAL_METRICS_TOKEN:-}
       CHAOSLAB_TOKEN_CHURN: ${CHAOSLAB_TOKEN_CHURN:?set CHAOSLAB_TOKEN_CHURN to a random hex string}
     volumes: ["./projects.example.json:/config/projects.json:ro"]
     ports: ["127.0.0.1:8080:8080"]

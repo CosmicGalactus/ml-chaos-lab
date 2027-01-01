@@ -128,7 +128,7 @@ def verify(root, output):
                 check=True,
             )
         finally:
-            compose("down", "--volumes")
+            acceptance.teardown(compose)
 
 
 if __name__ == "__main__":

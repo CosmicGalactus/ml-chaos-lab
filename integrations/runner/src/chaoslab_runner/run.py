@@ -20,7 +20,7 @@ def _summary(plan, rows, selected, results, calls, stop, version):
     controls = []
     correct = []
     pairs = 0
-    if stop != "version_changed":
+    if all(r.version in (None, version) for r in results.values()):
         for i, row in enumerate(rows):
             a, b = results.get((i, 0)), results.get((i, 1))
             if not a or not b or a.error or b.error:
@@ -98,6 +98,8 @@ async def run(
         nonlocal next_call, version, calls, errors, stop
         async with gate:
             await asyncio.sleep(max(0, next_call - monotonic()))
+            if operator_stop is not None and operator_stop.is_set():
+                stop = stop or "operator_cancelled"
             if stop:
                 return
             next_call = monotonic() + 1 / target.requests_per_second
@@ -107,7 +109,7 @@ async def run(
         if result.version:
             version = version or result.version
             if version != result.version:
-                stop = "version_changed"
+                stop = stop or "version_changed"
         if result.error and result.error != "rejected":
             errors += 1
             if errors >= plan.max_errors and not stop:
@@ -118,6 +120,9 @@ async def run(
     async with httpx.AsyncClient(
         limits=limits, timeout=timeout, transport=transport, trust_env=False, follow_redirects=False
     ) as client:
+        interrupted = (
+            asyncio.create_task(operator_stop.wait()) if operator_stop is not None else None
+        )
         try:
             async with asyncio.timeout(plan.max_seconds):
                 # Reserve error budget for every in-flight call, even under concurrency.
@@ -133,12 +138,25 @@ async def run(
                             if arm and i in selected:
                                 features["monthly_charges"] *= 100
                             batch.append(send(i, arm, features, client))
-                        await asyncio.gather(*batch)
+                        pending = asyncio.gather(*batch)
+                        try:
+                            if interrupted is not None:
+                                await asyncio.wait(
+                                    (pending, interrupted), return_when=asyncio.FIRST_COMPLETED
+                                )
+                                if interrupted.done():
+                                    stop = stop or "operator_cancelled"
+                                    break
+                            await pending
+                        finally:
+                            if not pending.done():
+                                pending.cancel()
+                                await asyncio.gather(pending, return_exceptions=True)
                         index = end
-        except asyncio.CancelledError:
-            if operator_stop is None or not operator_stop.is_set():
-                raise
-            stop = stop or "operator_cancelled"
         except TimeoutError:
             stop = stop or "duration_limit"
+        finally:
+            if interrupted is not None:
+                interrupted.cancel()
+                await asyncio.gather(interrupted, return_exceptions=True)
     return _summary(plan, rows, selected, results, calls, stop, version)

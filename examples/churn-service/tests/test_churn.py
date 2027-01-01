@@ -121,3 +121,19 @@ def test_replay_fixture():
             "monthly_charges": row["monthly_fee"],
             "plan": row["plan"],
         }
+
+
+def test_cleanup_preserves_original_error():
+    from acceptance import teardown
+
+    def failed(*args):
+        raise subprocess.CalledProcessError(1, args)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        teardown(failed)
+    with pytest.raises(ValueError, match="primary") as caught:
+        try:
+            raise ValueError("primary")
+        finally:
+            teardown(failed)
+    assert "cleanup also failed" in caught.value.__notes__[0]

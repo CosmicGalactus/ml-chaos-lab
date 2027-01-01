@@ -196,10 +196,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         as_of = as_of or now
         if start >= end or as_of > now:
             raise HTTPException(422, "invalid window or future evaluation time")
-        with store.connect(dsn) as db:
-            rows, unmatched = store.window(db, access, model_version, start, end, as_of)
-        if len(rows) > 50000:
-            raise HTTPException(422, "narrow the window to at most 50000 predictions")
+        try:
+            rows, unmatched = store.window(dsn, access, model_version, start, end, as_of)
+        except store.WindowTooLarge as exc:
+            raise HTTPException(
+                422, f"narrow the window to at most {store.MAX_WINDOW_ROWS} predictions"
+            ) from exc
         stats = evaluate(access, rows, as_of)
         label_counts.labels(project, environment, "late").set(stats["late_labels"])
         label_counts.labels(project, environment, "unmatched").set(unmatched)
@@ -226,7 +228,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ready"}
 
     @app.get("/metrics", include_in_schema=False)
-    def metrics():
+    def metrics(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        if auth is None or not settings.can_scrape(auth.credentials):
+            raise HTTPException(
+                401, "metrics authorization required", headers={"WWW-Authenticate": "Bearer"}
+            )
         return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
     return app

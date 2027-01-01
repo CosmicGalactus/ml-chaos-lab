@@ -59,7 +59,7 @@ Use integrations/projects.example.json as the format. Set one distinct environme
 
 Outside Compose, install both packages with Python 3.13 in an isolated environment. Set EXTERNAL_DATABASE_URL to a dedicated PostgreSQL database and EXTERNAL_PROJECTS_FILE to the configuration path. Apply the migration as the database owner with `python -m chaoslab_collector.migrate`. Set EXTERNAL_GRANT_WRITER=yes during migration if the external_writer role already exists and needs the example grants. Start `uvicorn chaoslab_collector.app:create_app --factory --host 127.0.0.1 --port 8080` with the runtime role. Startup never falls back to the fraud DATABASE_URL.
 
-Health and Prometheus endpoints are intended for the local network. /health/live checks the app. /health/ready checks the database schema. /metrics reports write results, database errors, request duration and late and unmatched counts from the last requested summary per project/environment. These last-query values depend on the selected window and model.
+Health and Prometheus endpoints are intended for the local network. /health/live checks the app. /health/ready checks the database schema. By default /metrics denies all requests. To enable scraping, set EXTERNAL_METRICS_TOKEN to a distinct random secret (generate with `openssl rand -hex 32`) in the collector environment and configure Prometheus with that bearer token. Reserve this credential for trusted operators. Project tokens cannot scrape metrics. /metrics reports write results, database errors, request duration and late and unmatched counts from the last requested summary per project/environment. These last-query values depend on the selected window and model.
 
 ## Test and stop
 

@@ -21,6 +21,7 @@ LABEL = json.loads((FIXTURES / "label.json").read_text())
 POST = "/api/v1/predictions"
 LABELS = "/api/v1/labels"
 BATCH = "/api/v1/events/batch"
+SCRAPE = token_hex(32)
 SUMMARY = "/api/v1/projects/customer-churn/summary"
 
 
@@ -79,7 +80,9 @@ def database():
 @pytest.fixture
 def client(database, auth):
     projects, headers = auth
-    with TestClient(create_app(Settings(database, projects)), headers=headers[0]) as c:
+    with TestClient(
+        create_app(Settings(database, projects, metrics_token=SCRAPE)), headers=headers[0]
+    ) as c:
         yield c
 
 
@@ -217,7 +220,10 @@ def test_mixed_batch(client):
     metrics = client.get(SUMMARY, params=params()).json()
     assert metrics["precision"] == metrics["recall"] == metrics["average_precision"] == 1
     assert metrics["matched"] == 2 and metrics["positive_share"] == 0.5
-    assert 'external_events_total{status="201"} 4.0' in client.get("/metrics").text
+    assert (
+        'external_events_total{status="201"} 4.0'
+        in client.get("/metrics", headers={"Authorization": "Bearer " + SCRAPE}).text
+    )
 
 
 def test_batch_rollback_on_database_failure(client, monkeypatch):
@@ -294,3 +300,35 @@ def test_readiness_returns_unavailable_for_incompatible_database(client, monkeyp
     monkeypatch.setattr(store, "check_schema", incompatible)
     assert client.get("/health/ready").status_code == 503
     assert client.get("/health/live").status_code == 200
+
+
+def test_metrics_require_dedicated_credentials(auth):
+    projects, headers = auth
+    with pytest.raises(ValueError):
+        Settings("unused", projects, metrics_token=headers[0]["Authorization"].split()[1])
+    operator = {"Authorization": "Bearer " + SCRAPE}
+    with TestClient(create_app(Settings("unused", projects))) as disabled:
+        assert disabled.get("/metrics", headers=operator).status_code == 401
+    with TestClient(create_app(Settings("unused", projects, metrics_token=SCRAPE))) as c:
+        assert c.get("/metrics").status_code == 401
+        for project in headers:
+            assert c.get("/metrics", headers=project).status_code == 401
+        assert c.get("/metrics", headers=operator).status_code == 200
+        assert c.post(POST, json=PRED, headers=operator).status_code == 401
+
+
+def test_project_unmatched_count_includes_matches_to_other_versions(client):
+    assert client.post(LABELS, json=LABEL).status_code == 201
+    assert client.post(POST, json=PRED).status_code == 201
+    summary = client.get(SUMMARY, params=params() | {"model_version": "another"}).json()
+    assert summary["predictions"] == summary["project_unmatched_labels"] == 0
+
+
+def test_exact_window_limit_and_overflow(client, monkeypatch):
+    from chaoslab_collector import store
+
+    monkeypatch.setattr(store, "MAX_WINDOW_ROWS", 1)
+    assert client.post(POST, json=PRED).status_code == 201
+    assert client.get(SUMMARY, params=params()).json()["predictions"] == 1
+    assert client.post(POST, json=PRED | {"event_id": "second"}).status_code == 201
+    assert client.get(SUMMARY, params=params()).status_code == 422

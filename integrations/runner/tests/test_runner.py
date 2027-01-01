@@ -279,3 +279,31 @@ def test_library_cancellation_propagates():
 
     with pytest.raises(asyncio.CancelledError):
         replay(cancel)
+
+
+@pytest.mark.parametrize("preset", [True, False])
+def test_event_alone_stops_library_replay(preset):
+    async def simulate():
+        stop = asyncio.Event()
+        if preset:
+            stop.set()
+
+        async def handler(request):
+            stop.set()
+            await asyncio.sleep(10)
+            pytest.fail("the pending request should be cancelled")
+
+        return await asyncio.wait_for(
+            run(
+                Registry.model_validate(settings()),
+                Experiment(target="churn-staging"),
+                [Row(features={"tenure_months": 1, "monthly_charges": 50})],
+                transport=httpx.MockTransport(handler),
+                operator_stop=stop,
+            ),
+            1,
+        )
+
+    result = asyncio.run(simulate())
+    assert result["reason"] == "operator_cancelled"
+    assert result["calls_attempted"] == 0 if preset else result["calls_attempted"] == 1

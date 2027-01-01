@@ -23,7 +23,7 @@ class Project(BaseModel):
 
 
 class Settings:
-    def __init__(self, dsn: str, projects: list[Project]):
+    def __init__(self, dsn: str, projects: list[Project], *, metrics_token: str = ""):
         if not dsn.strip() or not projects:
             raise ValueError("external database and project configuration required")
         self.dsn = SecretStr(dsn)
@@ -41,6 +41,20 @@ class Settings:
             self.projects[key] = p
             self._access[key] = SecretStr(token)
 
+        if metrics_token and (
+            len(metrics_token) < 32
+            or not metrics_token.isascii()
+            or not metrics_token.isprintable()
+            or " " in metrics_token
+            or self.resolve(metrics_token) is not None
+        ):
+            raise ValueError("use a separate high-entropy token for metrics")
+        self._metrics_token = SecretStr(metrics_token)
+
+    def can_scrape(self, token: str) -> bool:
+        secret = self._metrics_token.get_secret_value()
+        return bool(secret) and token.isascii() and compare_digest(token, secret)
+
     def resolve(self, token: str) -> Project | None:
         for key, expected in self._access.items():
             if token.isascii() and compare_digest(token, expected.get_secret_value()):
@@ -51,5 +65,7 @@ class Settings:
     def load(cls):
         content = Path(os.environ["EXTERNAL_PROJECTS_FILE"]).read_bytes()
         return cls(
-            os.environ["EXTERNAL_DATABASE_URL"], TypeAdapter(list[Project]).validate_json(content)
+            os.environ["EXTERNAL_DATABASE_URL"],
+            TypeAdapter(list[Project]).validate_json(content),
+            metrics_token=os.getenv("EXTERNAL_METRICS_TOKEN", ""),
         )

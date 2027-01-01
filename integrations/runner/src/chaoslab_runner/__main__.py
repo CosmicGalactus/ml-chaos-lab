@@ -17,16 +17,9 @@ async def _execute(registry, plan, rows):
         return await run(registry, plan, rows)
     loop = asyncio.get_running_loop()
     operator_stop = asyncio.Event()
-    task = asyncio.current_task()
-
-    def interrupt():
-        if not operator_stop.is_set():
-            operator_stop.set()
-            task.cancel()
-
     signals = (signal.SIGINT, signal.SIGTERM)
     for sig in signals:
-        loop.add_signal_handler(sig, interrupt)
+        loop.add_signal_handler(sig, operator_stop.set)
     try:
         return await run(registry, plan, rows, operator_stop=operator_stop)
     finally:

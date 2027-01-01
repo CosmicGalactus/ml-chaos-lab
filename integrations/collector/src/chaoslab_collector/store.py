@@ -10,6 +10,11 @@ from .config import Project
 from .schema import IncompatibleSchema, check_schema
 
 type Record = PredictionEvent | LabelEvent
+MAX_WINDOW_ROWS = 50_000
+
+
+class WindowTooLarge(ValueError):
+    pass
 
 
 def connect(dsn: str):
@@ -71,7 +76,13 @@ def write(db, items: dict[int, Record]) -> dict[int, int]:
     return {i: insert(db, items[i]) for i in sorted(items, key=order)}
 
 
-def window(db, project: Project, version: str, start: datetime, end: datetime, at: datetime):
+def window(dsn: str, project: Project, version: str, start: datetime, end: datetime, at: datetime):
+    # Own the transaction so isolation is set before the first query.
+    with connect(dsn) as db:
+        return _snapshot(db, project, version, start, end, at)
+
+
+def _snapshot(db, project, version, start, end, at):
     db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
     args = {
         "project": project.project,
@@ -80,6 +91,7 @@ def window(db, project: Project, version: str, start: datetime, end: datetime, a
         "start": start,
         "end": end,
         "at": at,
+        "limit": MAX_WINDOW_ROWS + 1,
     }
     rows = db.execute(
         """
@@ -98,10 +110,14 @@ def window(db, project: Project, version: str, start: datetime, end: datetime, a
         WHERE p.project=%(project)s AND p.environment=%(env)s AND p.model_version=%(version)s
           AND p.occurred_at >= %(start)s AND p.occurred_at < %(end)s
           AND p.received_at <= %(at)s AND p.occurred_at <= %(at)s
-        LIMIT 50001
+        LIMIT %(limit)s
         """,
         args,
     ).fetchall()
+    # Fetch one extra row to distinguish overflow from an exactly full window.
+    if len(rows) > MAX_WINDOW_ROWS:
+        raise WindowTooLarge
+    # Labels have no version. This project-wide count must include matches to any version.
     unmatched = db.execute(
         """
         SELECT count(DISTINCT l.event_id) FROM external_v1.label_revisions l

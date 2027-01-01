@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime, timedelta
@@ -125,6 +126,16 @@ def monitor(compose, app, main, early, clock):
     }
 
 
+def teardown(compose):
+    original = sys.exception()
+    try:
+        compose("down", "--volumes")
+    except (OSError, subprocess.SubprocessError) as exc:
+        if original is None:
+            raise
+        original.add_note(f"Compose cleanup also failed: {exc}")
+
+
 def run(output):
     if not __debug__:
         raise RuntimeError("acceptance assertions require Python without -O")
@@ -206,7 +217,7 @@ def run(output):
                 (output / "acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")
                 print("Verified observed and isolated churn traffic", flush=True)
         finally:
-            compose("down", "--volumes")
+            teardown(compose)
 
 
 if __name__ == "__main__":
