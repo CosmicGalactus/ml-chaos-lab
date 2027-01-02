@@ -1,0 +1,14 @@
+[
+  {
+    "project": "customer-churn",
+    "environment": "staging",
+    "features": ["monthly_charges", "tenure_months", "plan"],
+    "positive_class": "subscription cancelled within 30 days",
+    "horizon_hours": 720,
+    "grace_hours": 48,
+    "min_samples": 2,
+    "min_positives": 1,
+    "min_coverage": 0.8,
+    "token_env": "CHAOSLAB_TOKEN_CHURN"
+  }
+]

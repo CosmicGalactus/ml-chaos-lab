@@ -1,0 +1,61 @@
+name: External model integration
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+
+jobs:
+  external:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: postgres:18.7-alpine
+        env:
+          POSTGRES_DB: external_test
+          POSTGRES_USER: collector
+          POSTGRES_PASSWORD: ephemeral_ci_only
+        ports: ["5432/tcp"]
+        options: >-
+          --health-cmd "pg_isready -U collector -d external_test"
+          --health-interval 3s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with: {python-version: "3.13"}
+      - name: Check formatting and package boundaries
+        run: |
+          python -m pip install ruff
+          ruff check integrations examples/churn-service
+          ruff format --check --line-length 100 integrations examples/churn-service
+      - name: Verify four installed wheels and the independent churn app
+        env:
+          EXTERNAL_TEST_DATABASE_URL: postgresql://collector:ephemeral_ci_only@127.0.0.1:${{ job.services.db.ports[5432] }}/external_test
+        run: python integrations/check_release.py --output "$RUNNER_TEMP/candidate"
+      - name: Check persistence across migration and collector replacement
+        run: bash integrations/verify_stack.sh "$RUNNER_TEMP/candidate/wheels"
+
+  isolated-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with: {python-version: "3.13", cache: pip}
+      - name: Build the observed app and isolated replica
+        working-directory: integrations
+        run: |
+          export EXTERNAL_DB_PASSWORD=$(openssl rand -hex 24)
+          export EXTERNAL_WRITER_PASSWORD=$(openssl rand -hex 24)
+          export CHAOSLAB_TOKEN_CHURN=$(openssl rand -hex 24)
+          docker compose --profile experiment build collector churn churn-replica runner
+          docker run --rm --network none chaoslab-external-replica:local python -c "
+          import service, importlib.util as u
+          assert not any(u.find_spec(n) for n in ['chaoslab','chaoslab_sdk','chaoslab_collector','chaoslab_runner','mlflow'])
+          service.create_app()"
+      - name: Check telemetry, staging isolation and the existing rollback drill
+        run: |
+          python -m pip install -c requirements-serving.txt -e . 'httpx>=0.28,<1'
+          bash examples/churn-service/verify.sh "$RUNNER_TEMP/churn-proof"

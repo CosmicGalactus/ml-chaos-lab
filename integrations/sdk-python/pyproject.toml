@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chaoslab-sdk"
+version = "0.1.0"
+description = "Non-blocking telemetry for the ML Chaos Lab external collector"
+requires-python = ">=3.12"
+dependencies = ["chaoslab-contracts>=0.1,<0.2", "httpx>=0.28,<1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,5 @@
+{
+  "schema_version": 1, "project": "customer-churn", "environment": "staging",
+  "event_id": "pred_000042", "observed_at": "2026-01-31T12:00:00Z",
+  "revision": 1, "actual_class": 1
+}

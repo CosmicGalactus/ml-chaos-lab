@@ -1,0 +1,62 @@
+[
+  {
+    "features": {
+      "tenure_months": 1,
+      "monthly_charges": 20
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 2,
+      "monthly_charges": 26
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 3,
+      "monthly_charges": 32
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 4,
+      "monthly_charges": 38
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 5,
+      "monthly_charges": 44
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 6,
+      "monthly_charges": 50
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 7,
+      "monthly_charges": 56
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 8,
+      "monthly_charges": 62
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 9,
+      "monthly_charges": 68
+    }
+  },
+  {
+    "features": {
+      "tenure_months": 10,
+      "monthly_charges": 74
+    }
+  }
+]

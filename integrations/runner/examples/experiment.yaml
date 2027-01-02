@@ -1,0 +1,7 @@
+target: churn-staging
+seed: 42
+fraction: 0.3
+max_calls: 200
+max_seconds: 30
+max_errors: 5
+min_affected_pairs: 3
